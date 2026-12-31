@@ -99,6 +99,10 @@ PKCE uses Blood's SHA-256 helper for a local hash. That is not a network TLS con
 - `--new-account` is not implemented.
 - Bash commands run as `bash -lc` in the current folder, with a timeout. There is no extra sandbox.
 
+## Benchmark against Python FreeHand
+
+`./bench/run.sh` builds this prototype, clones the owner's FreeHand fork as an unmodified reference, points both tools at the same local mock model, and writes `bench/RESULTS.md`. Details are in `bench/README.md`.
+
 ## Tests
 
 ```sh
