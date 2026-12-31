@@ -1,0 +1,56 @@
+namespace freebloodhand.display
+
+priv fn flag_path(name: str) -> str needs { std.sys.Env } {
+    std.path.join(freebloodhand.auth.home(), name)
+}
+
+/// Start a new printed reply. Clears the "already painted" mark.
+pub fn begin_turn() -> () needs { std.sys.Fs, std.sys.Env } {
+    let _ = try freebloodhand.securefs.remove_if_present(flag_path("stream-painted"))
+    let _ = try freebloodhand.securefs.remove_if_present(flag_path("stream-nl"))
+}
+
+pub fn painted() -> bool needs { std.sys.Fs, std.sys.Env } {
+    std.sys.Fs.exists(flag_path("stream-painted")) ?? false
+}
+
+/// Where live output goes. The TUI replaces this while it owns the screen.
+pub fn token(text: str) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if text.is_empty() {
+        return
+    }
+    mark_first()
+    let _ = try freebloodhand.securefs.ensure_private_dir(freebloodhand.auth.home())
+    let _ = try freebloodhand.securefs.write_private(flag_path("stream-painted"), "1")
+    if text.ends_with("\n") {
+        let _ = try freebloodhand.securefs.write_private(flag_path("stream-nl"), "1")
+    } else {
+        let _ = try freebloodhand.securefs.remove_if_present(flag_path("stream-nl"))
+    }
+    if freebloodhand.tui.active() {
+        freebloodhand.tui.write_output(text)
+    } else {
+        let _ = try std.sys.Stdio.write_out(text)
+    }
+}
+
+pub fn line(text: str) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    token("$text\n")
+}
+
+/// End a painted reply with a newline when the last piece did not already have one.
+pub fn finish_line() -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if painted() && !(std.sys.Fs.exists(flag_path("stream-nl")) ?? false) {
+        token("\n")
+    }
+}
+
+priv fn mark_first() -> () needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let .Some(dir) = std.sys.Env.var("FREEBLOODHAND_STREAM_MARK") else { return }
+    let path = std.path.join(dir, "first_print")
+    if std.sys.Fs.exists(path) ?? false {
+        return
+    }
+    let now = std.time.wall_ns().to_f64() / 1_000_000_000.0
+    let _ = try std.sys.write_text(path, "$now")
+}

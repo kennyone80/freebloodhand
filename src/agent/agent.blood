@@ -99,6 +99,16 @@ priv fn run_bash(command: str, timeout_s: u64, workdir: str) -> str needs { std.
     text
 }
 
+priv fn compact_output(text: str) -> str {
+    let trimmed = text.trim()
+    if trimmed.len() <= 1200 {
+        return trimmed
+    }
+    let cut = trimmed.floor_char_boundary(1200)
+    let head = trimmed[0..cut].clone()
+    "$head\n[output truncated]"
+}
+
 priv fn call_args(call: std.json.Value) -> (str, str, u64) {
     let name = freebloodhand.jsonx.field_str(call.clone(), "name") ?? ""
     let raw = freebloodhand.jsonx.field_str(call, "arguments") ?? "{}"
@@ -109,6 +119,7 @@ priv fn call_args(call: std.json.Value) -> (str, str, u64) {
 }
 
 pub fn run_turn(move s: Session, token: str, interactive: bool) -> (Session, str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { AgentError, freebloodhand.model.ModelError, freebloodhand.auth.AuthError, std.sys.IoError, std.Malformed } {
+    freebloodhand.display.begin_turn()
     let s = load_if_edited(move s)?
     let prompt = freebloodhand.prompt.text(s.transcript_path.clone())
     let _reply_text = ""
@@ -136,8 +147,10 @@ pub fn run_turn(move s: Session, token: str, interactive: bool) -> (Session, str
             let (name, command, timeout_s) = call_args(call.clone())
             let call_id = freebloodhand.jsonx.field_str(call, "call_id") ?? ""
             let result = if name == "bash" {
-                std.sys.Stdio.eprintln("bash: $command")
-                run_bash(command, timeout_s, s.workdir.clone())
+                freebloodhand.display.line("bash: $command")
+                let output = run_bash(command, timeout_s, s.workdir.clone())
+                freebloodhand.display.line(compact_output(output.clone()))
+                output
             } else {
                 "unknown tool $name"
             }

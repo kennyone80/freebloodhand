@@ -202,3 +202,184 @@ pub fn post_json(url: str, headers: Vec<str>, body: str, timeout_s: u64) -> Repl
     hs.push("Content-Type: application/json")
     request("POST", url, hs, body, timeout_s)?
 }
+
+priv fn status_from_headers(headers: str) -> u64 {
+    for line in headers.lines() {
+        let trimmed = line.trim()
+        if trimmed.starts_with("HTTP/") {
+            let parts = trimmed.split(" ")
+            if parts.len() >= 2 {
+                return status_from(parts[1].clone())
+            }
+        }
+    }
+    0
+}
+
+priv fn bytes_text(bytes: std.bytes.Bytes) -> str {
+    bytes.to_str() ?? ""
+}
+
+priv fn take_utf8(move pending: std.bytes.Bytes) -> (str, std.bytes.Bytes) {
+    let view = pending.view_of()
+    let n = view.len
+    if n == 0 {
+        return ("", std.bytes.Bytes.new())
+    }
+    let whole = pending.to_str() ?? ""
+    if !whole.is_empty() || n == 0 {
+        return (whole, std.bytes.Bytes.new())
+    }
+    let cut = n
+    while cut > 0 && n - cut < 4 {
+        cut -= 1
+        let head = std.bytes.Bytes.new()
+        for i in 0..cut {
+            head.push_byte(view[i])
+        }
+        let piece = bytes_text(head)
+        if !piece.is_empty() || cut == 0 {
+            let rest = std.bytes.Bytes.new()
+            for i in cut..n {
+                rest.push_byte(view[i])
+            }
+            return (piece, rest)
+        }
+    }
+    ("", pending)
+}
+
+/// POST JSON and read the reply as it arrives. `curl -N` keeps the body unbuffered.
+/// Headers and the request body stay in 0600 files. The full body is still returned.
+pub fn post_json_stream(url: str, headers: Vec<str>, body: str, timeout_s: u64) -> Reply needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { HttpError, std.sys.IoError } {
+    let hs = headers.clone()
+    hs.push("Content-Type: application/json")
+    let dir = scratch_dir()?
+    let _ = freebloodhand.securefs.cleanup_temp_dir(dir)?
+    let req_path = try {
+        freebloodhand.securefs.unique_private_file(dir, "req")?
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        std.os.Errno { .. } => fail std.sys.io(std.sys.IoKind.Other { code: 1 }, dir),
+    }
+    let hdr_path = try {
+        freebloodhand.securefs.unique_private_file(dir, "hdr")?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            drop_temps([req_path.clone()])
+            fail std.sys.IoError { kind, path }
+        },
+        std.os.Errno { .. } => {
+            drop_temps([req_path.clone()])
+            fail std.sys.io(std.sys.IoKind.Other { code: 1 }, dir)
+        },
+    }
+    let head_path = try {
+        freebloodhand.securefs.unique_private_file(dir, "head")?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            drop_temps([req_path.clone(), hdr_path.clone()])
+            fail std.sys.IoError { kind, path }
+        },
+        std.os.Errno { .. } => {
+            drop_temps([req_path.clone(), hdr_path.clone()])
+            fail std.sys.io(std.sys.IoKind.Other { code: 1 }, dir)
+        },
+    }
+    let temps: Vec<str> = [req_path.clone(), hdr_path.clone(), head_path.clone()]
+    let result = try {
+        freebloodhand.securefs.write_private(req_path.clone(), body)?
+        freebloodhand.securefs.write_private(head_path.clone(), headers_text(hs))?
+        let cmd = std.sys.command("curl")
+        std.sys.arg(mut cmd, "-sS")
+        std.sys.arg(mut cmd, "-N")
+        std.sys.arg(mut cmd, "-X")
+        std.sys.arg(mut cmd, "POST")
+        std.sys.arg(mut cmd, "-D")
+        std.sys.arg(mut cmd, hdr_path.clone())
+        std.sys.arg(mut cmd, "--max-time")
+        std.sys.arg(mut cmd, "$timeout_s")
+        std.sys.arg(mut cmd, "-A")
+        std.sys.arg(mut cmd, "freebloodhand/0.1.0")
+        std.sys.arg(mut cmd, "-H")
+        std.sys.arg(mut cmd, "@$head_path")
+        std.sys.arg(mut cmd, "--data-binary")
+        std.sys.arg(mut cmd, "@$req_path")
+        std.sys.arg(mut cmd, url.clone())
+        std.sys.timeout(mut cmd, timeout_s * 1_000_000_000)
+        let child = try {
+            std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+                stdin: std.sys.StdinMode.Null,
+                stdout: std.sys.Stream.Capture,
+                stderr: std.sys.Stream.Capture,
+                own_group: true,
+                reset_sigpipe: true,
+            })?
+        } catch {
+            std.sys.IoError { path, .. } => fail HttpError { message: "curl failed: $path" },
+        }
+        let collected = std.bytes.Bytes.new()
+        let pending = std.bytes.Bytes.new()
+        let body_sofar = ""
+        let painted: u64 = 0
+        let child = child
+        let reading = true
+        while reading {
+            let chunk = std.bytes.Bytes.new()
+            let n = try {
+                std.sys.IoChild.read_stdout_some(mut child, mut chunk)?
+            } catch {
+                std.sys.IoError { path, .. } => {
+                    std.sys.IoChild.abort(move child)
+                    fail HttpError { message: "curl read failed: $path" }
+                },
+            }
+            if n == 0 {
+                reading = false
+            } else {
+                let view = chunk.view_of()
+                for i in 0..view.len {
+                    pending.push_byte(view[i])
+                    collected.push_byte(view[i])
+                }
+                let (text, rest) = take_utf8(move pending)
+                pending = rest
+                if !text.is_empty() {
+                    body_sofar.push(text)
+                    painted = freebloodhand.model.paint_deltas(body_sofar.clone(), painted)
+                }
+            }
+        }
+        let exit = try {
+            std.sys.IoChild.wait(move child)?
+        } catch {
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        }
+        match exit {
+            .Code { code } => {
+                if code != 0 {
+                    fail HttpError { message: "curl exited $code" }
+                }
+            },
+            .Signal { number } => fail HttpError { message: "curl killed by signal $number" },
+            .Unknown => fail HttpError { message: "curl ended in an unknown state" },
+        }
+        let _ = pending
+        let _ = painted
+        chmod_if_present(hdr_path.clone())?
+        let resp_hdr = std.sys.Fs.read_text(hdr_path) ?? ""
+        let resp_body = bytes_text(collected)
+        Reply { status: status_from_headers(resp_hdr.clone()), body: resp_body, content_type: header_value(resp_hdr, "content-type") }
+    } catch {
+        HttpError { message } => {
+            drop_temps(temps.clone())
+            fail HttpError { message }
+        },
+        std.sys.IoError { kind, path } => {
+            drop_temps(temps.clone())
+            fail std.sys.IoError { kind, path }
+        },
+    }
+    drop_temps(temps)
+    result
+}

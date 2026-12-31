@@ -10,12 +10,13 @@ This repo rewrites that small core in [Blood](https://github.com/anomalyco/blood
 
 - Sign in with a ChatGPT subscription (`login`)
 - Keep the sign-in on disk, refresh it, show status, and sign out (`status`, `logout`)
-- Call OpenAI's Responses API with that subscription token, including streamed replies
-- Run the agent loop: one bash tool, a conversation file the model can edit, a one-shot mode, and a simple interactive prompt
+- Call OpenAI's Responses API with that subscription token, and print the reply as it arrives
+- Run the agent loop: one bash tool, a conversation file the model can edit, a one-shot mode, and an interactive prompt
+- In a real terminal, keep a boxed input line at the bottom, with a status line above it
 
 ## What was not ported
 
-Web UI, desktop app, MCP, Anthropic, Copilot, Vertex, the rich terminal UI, snapshots, session resume, images, and other extras.
+Web UI, desktop app, MCP, Anthropic, Copilot, Vertex, the full FreeHand terminal UI, snapshots, session resume, images, and other extras. The remaining steps are listed in `docs/PLAN.md`.
 
 ## First command to try on a Mac (Apple Silicon)
 
@@ -44,7 +45,9 @@ The code lives in `src/`: sign-in in `src/auth/`, the model client in `src/model
 ./freebloodhand
 ```
 
-`./freebloodhand` with no arguments opens the interactive prompt. Type a task and press Enter. Type `/quit` to leave. `./freebloodhand -h` prints help.
+`./freebloodhand` with no arguments opens the interactive prompt. In a terminal, the reply appears as the model writes it, bash commands show as they run, and the input box stays at the bottom. Left and right arrows move the cursor, Backspace deletes, Up and Down walk through earlier lines, Enter sends, and Ctrl-C or `/quit` leaves. If the input or the output is not a terminal, the plain `>` prompt is used instead. `./freebloodhand -h` prints help.
+
+The longer plan for the missing FreeHand pieces is in `docs/PLAN.md`.
 
 You need `curl` and `bash` on the machine. macOS already includes both.
 
@@ -96,9 +99,10 @@ PKCE uses Blood's SHA-256 helper for a local hash. That is not a network TLS con
 ## Known limits
 
 - Real ChatGPT sign-in was not tried here: this environment has no ChatGPT account.
-- The interactive prompt is a plain `>` line reader, not FreeHand's full terminal UI.
+- The bottom input box is a small terminal UI, not FreeHand's full Markdown interface. A window resize is picked up on the next key press. If the program is killed during a turn, run `reset` if the terminal scroll area looks stuck.
+- Piped input, including the tests, keeps the plain `>` prompt.
 - Login waits for the browser callback; a 10-minute timeout is intended, but a stuck browser can still sit on the local listener.
-- Model calls wait for the full streamed reply, then print the final answer. Tokens are not painted live as they arrive.
+- Live printing follows `response.output_text.delta` events. If a reply arrives with no deltas, the finished text is printed at the end.
 - The default model is `gpt-6.1-sol`. Override with `FREEBLOODHAND_MODEL`.
 - `--new-account` is not implemented.
 - Bash commands run as `bash -lc` in the current folder, with a timeout. There is no extra sandbox.
@@ -113,7 +117,7 @@ PKCE uses Blood's SHA-256 helper for a local hash. That is not a network TLS con
 blood test
 ```
 
-The tests cover token parsing, refresh against a local mock server, request building, streamed reply assembly, transcript edits, one agent-loop turn that runs bash against a mock model, temp-file permissions, temp-file deletion after success and after an error, no leftover files after a mock streaming call, and logout cleanup.
+The tests cover token parsing, refresh against a local mock server, request building, streamed reply assembly, live printing of the first delta before the mock stream ends, transcript edits, one agent-loop turn that runs bash against a mock model, the line editor, the plain prompt when the terminal is not a TTY, temp-file permissions, temp-file deletion after success and after an error, no leftover files after a mock streaming call, and logout cleanup.
 
 ## License
 

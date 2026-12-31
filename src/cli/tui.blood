@@ -1,0 +1,255 @@
+namespace freebloodhand.tui
+
+pub linear struct Screen {
+    pub tty: std.os.Fd,
+    pub saved: std.sys.TtyMode,
+    pub rows: u64,
+    pub cols: u64,
+    pub status: str,
+    pub editor: freebloodhand.editor.State,
+}
+
+priv fn flag_path() -> str needs { std.sys.Env } {
+    std.path.join(freebloodhand.auth.home(), "tui-on")
+}
+
+priv fn state_path() -> str needs { std.sys.Env } {
+    std.path.join(freebloodhand.auth.home(), "tui-state")
+}
+
+pub fn active() -> bool needs { std.sys.Env, std.sys.Fs } {
+    std.sys.Fs.exists(flag_path()) ?? false
+}
+
+priv fn set_active(on: bool) -> () needs { std.sys.Env, std.sys.Fs } {
+    let path = flag_path()
+    if on {
+        let _ = try freebloodhand.securefs.ensure_private_dir(freebloodhand.auth.home())
+        let _ = try freebloodhand.securefs.write_private(path, "1")
+    } else {
+        let _ = try freebloodhand.securefs.remove_if_present(path)
+        let _ = try freebloodhand.securefs.remove_if_present(state_path())
+    }
+}
+
+/// Drop a leftover TUI flag from a crashed run and reset the scroll region.
+pub fn cleanup_stale() -> () needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if active() {
+        write_tty("\u{1b}[r")
+        set_active(false)
+    }
+}
+
+pub fn available() -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+}
+
+priv fn write_tty(text: str) -> () needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(text)
+}
+
+priv fn scroll_bottom(rows: u64) -> u64 {
+    if rows > 4 { rows - 4 } else { 1 }
+}
+
+priv fn save_state(rows: u64, cols: u64, out_row: u64, out_col: u64) -> () needs { std.sys.Env, std.sys.Fs } {
+    let bottom = scroll_bottom(rows)
+    let text = "$rows $cols $out_row $out_col $bottom"
+    let _ = try freebloodhand.securefs.write_private(state_path(), text)
+}
+
+priv fn load_num(parts: Vec<str>, i: u64, fallback: u64) -> u64 {
+    if i < parts.len() {
+        std.num.parse_u64(parts[i].clone()) ?? fallback
+    } else {
+        fallback
+    }
+}
+
+priv fn redraw_box(rows: u64, cols: u64, status: str, text: str, cursor: u64) -> () needs { std.sys.Stdio } {
+    let top = scroll_bottom(rows)
+    let status_row = top + 1
+    let input_row = top + 3
+    write_tty("\u{1b}7")
+    write_tty("\u{1b}[$status_row;1H\u{1b}[2K$status")
+    write_tty("\u{1b}[${top + 2};1H\u{1b}[2K+")
+    let width = if cols > 2 { cols - 2 } else { 1 }
+    for _ in 0..width {
+        write_tty("-")
+    }
+    write_tty("+")
+    let shown = if text.len() + 4 > cols && cols > 6 {
+        let start = text.floor_char_boundary(text.len() - (cols - 6))
+        text[start..text.len()].clone()
+    } else {
+        text.clone()
+    }
+    write_tty("\u{1b}[$input_row;1H\u{1b}[2K| $shown")
+    write_tty("\u{1b}[$rows;1H\u{1b}[2K+")
+    for _ in 0..width {
+        write_tty("-")
+    }
+    write_tty("+")
+    let col = cursor + 3
+    let col = if col < cols { col } else { cols }
+    write_tty("\u{1b}[$input_row;${col}H")
+    write_tty("\u{1b}8")
+}
+
+priv fn redraw(screen: Screen) -> () needs { std.sys.Stdio } {
+    redraw_box(screen.rows, screen.cols, screen.status.clone(), screen.editor.text.clone(), screen.editor.cursor)
+}
+
+/// Write model or tool output into the scrolling area above the input box.
+pub fn write_output(text: str) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    if !active() {
+        write_tty(text)
+        return
+    }
+    let raw = std.sys.Fs.read_text(state_path()) ?? "24 80 1 1 20"
+    let parts = raw.trim().split(" ")
+    let rows = load_num(parts.clone(), 0, 24)
+    let cols = load_num(parts.clone(), 1, 80)
+    let out_row = load_num(parts.clone(), 2, 1)
+    let out_col = load_num(parts.clone(), 3, 1)
+    let bottom = load_num(parts, 4, scroll_bottom(rows))
+    write_tty("\u{1b}7")
+    write_tty("\u{1b}[$out_row;${out_col}H")
+    write_tty(text)
+    let row = out_row
+    let col = out_col
+    for ch in text.chars() {
+        if ch == 10 {
+            row += 1
+            col = 1
+        } else {
+            col += 1
+            if col > cols {
+                col = 1
+                row += 1
+            }
+        }
+        if row > bottom {
+            row = bottom
+        }
+    }
+    save_state(rows, cols, row, col)
+    write_tty("\u{1b}8")
+}
+
+pub fn open(move status: str) -> Screen needs { std.sys.Fs, std.sys.Tty, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    cleanup_stale()
+    let tty = std.sys.Fs.open("/dev/tty", std.sys.OpenHow.ReadWrite)?
+    let saved = try {
+        std.sys.Tty.raw_mode(tty)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Fs.close_quiet(move tty)
+            fail std.sys.IoError { kind, path }
+        },
+    }
+    let size = try {
+        std.sys.Tty.winsize(tty)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            let _ = try std.sys.Tty.restore(tty, saved)
+            std.sys.Fs.close_quiet(move tty)
+            fail std.sys.IoError { kind, path }
+        },
+    }
+    let rows = size.rows.to_u64()
+    let cols = size.cols.to_u64()
+    let screen = Screen {
+        tty,
+        saved,
+        rows: if rows == 0 { 24 } else { rows },
+        cols: if cols == 0 { 80 } else { cols },
+        status,
+        editor: freebloodhand.editor.fresh(),
+    }
+    set_active(true)
+    save_state(screen.rows, screen.cols, 1, 1)
+    let bottom = scroll_bottom(screen.rows)
+    write_tty("\u{1b}[1;${bottom}r")
+    write_tty("\u{1b}[${bottom};1H")
+    redraw(screen)
+    screen
+}
+
+pub fn close(move screen: Screen) -> () needs { std.sys.Tty, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let Screen { tty, saved, rows, cols: _, status: _, editor: _ } = move screen
+    write_tty("\u{1b}[r")
+    write_tty("\u{1b}[$rows;1H\n")
+    let _ = try std.sys.Tty.restore(tty, saved)
+    std.sys.Fs.close_quiet(move tty)
+    set_active(false)
+}
+
+priv fn refresh_size(move screen: Screen) -> Screen needs { std.sys.Tty, std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let size = try {
+        std.sys.Tty.winsize(screen.tty)?
+    } catch {
+        std.sys.IoError { .. } => return screen,
+    }
+    let rows = size.rows.to_u64()
+    let cols = size.cols.to_u64()
+    if rows == screen.rows && cols == screen.cols {
+        return screen
+    }
+    let Screen { tty, saved, rows: old_rows, cols: old_cols, status, editor } = move screen
+    let next = Screen {
+        tty,
+        saved,
+        rows: if rows == 0 { old_rows } else { rows },
+        cols: if cols == 0 { old_cols } else { cols },
+        status,
+        editor,
+    }
+    let bottom = scroll_bottom(next.rows)
+    write_tty("\u{1b}[1;${bottom}r")
+    save_state(next.rows, next.cols, 1, 1)
+    redraw(next)
+    next
+}
+
+/// Read one submitted line. Returns None on quit, EOF, or a read error.
+pub fn read_line(move screen: Screen) -> (Screen, Option<str>) needs { std.sys.Fs, std.sys.Tty, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+    let screen = refresh_size(move screen)
+    redraw(screen)
+    let pending = std.bytes.Bytes.new()
+    loop (screen: Screen = screen, pending: std.bytes.Bytes = pending) {
+        let screen = refresh_size(move screen)
+        let n = try {
+            std.sys.Fs.read_some(screen.tty, mut pending)?
+        } catch {
+            std.sys.IoError { .. } => return (screen, .None),
+        }
+        if n == 0 && pending.len() == 0 {
+            break (screen, .None)
+        }
+        let (key, used) = freebloodhand.editor.decode(pending.view_of())
+        if used == 0 {
+            continue(screen, pending)
+        }
+        let rest = std.bytes.Bytes.new()
+        let view = pending.view_of()
+        for i in used..view.len {
+            rest.push_byte(view[i])
+        }
+        let Screen { tty, saved, rows, cols, status, editor } = move screen
+        let (editor, action) = freebloodhand.editor.apply(editor, key)
+        screen = Screen { tty, saved, rows, cols, status, editor }
+        match action {
+            .Redraw => {
+                redraw(screen)
+                continue(screen, rest)
+            },
+            .Submit { line } => {
+                write_output("> $line\n")
+                break (screen, .Some(line))
+            },
+            .Quit => break (screen, .None),
+            .None => continue(screen, rest),
+        }
+    }
+}

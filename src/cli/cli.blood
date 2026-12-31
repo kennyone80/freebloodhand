@@ -39,7 +39,7 @@ priv fn run_one(task: str, interactive: bool) -> u8 needs { std.sys.Host } {
         let s = freebloodhand.agent.start_task(move s, task)?
         let (s, status, summary) = freebloodhand.agent.run_turn(move s, token, interactive)?
         let _ = s
-        std.sys.Stdio.write_out("$summary\n")?
+        show_reply(summary)?
         if status == "error" { 1 } else { 0 }
     } catch {
         freebloodhand.auth.AuthError { message, .. } => {
@@ -69,7 +69,26 @@ priv fn run_one(task: str, interactive: bool) -> u8 needs { std.sys.Host } {
     }
 }
 
-priv fn interactive() -> u8 needs { std.sys.Host } {
+priv fn show_reply(summary: str) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    if freebloodhand.display.painted() {
+        freebloodhand.display.finish_line()
+    } else if !summary.is_empty() {
+        std.sys.Stdio.write_out("$summary\n")?
+    }
+}
+
+priv fn status_line(model: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let signed = try {
+        let text = freebloodhand.auth.status_text()?
+        if text.starts_with("Signed in") { "signed in" } else { "signed out" }
+    } catch {
+        std.sys.IoError { .. } => "signed out",
+        std.Malformed { .. } => "signed out",
+    }
+    "$model · $signed · /quit or Ctrl-C"
+}
+
+priv fn interactive_plain() -> u8 needs { std.sys.Host } {
     try {
         std.sys.Stdio.write_out("freebloodhand. Type a task, or /quit.\n")?
         let cwd = std.sys.Env.var("PWD") ?? "."
@@ -86,7 +105,7 @@ priv fn interactive() -> u8 needs { std.sys.Host } {
             let token = freebloodhand.auth.access_token(false)?
             let s = freebloodhand.agent.start_task(move s, line)?
             let (s, _, summary) = freebloodhand.agent.run_turn(move s, token, true)?
-            std.sys.Stdio.write_out("$summary\n")?
+            show_reply(summary)?
             continue(s)
         }
     } catch {
@@ -114,6 +133,86 @@ priv fn interactive() -> u8 needs { std.sys.Host } {
             std.sys.Stdio.eprintln("system error")
             1
         },
+    }
+}
+
+priv fn tui_session(move screen: freebloodhand.tui.Screen, move s: freebloodhand.agent.Session) -> (freebloodhand.tui.Screen, u8) needs { std.sys.Host } {
+    loop (s: freebloodhand.agent.Session = s, screen: freebloodhand.tui.Screen = screen) {
+        let (screen, got) = freebloodhand.tui.read_line(move screen)
+        let .Some(raw) = got else {
+            break (screen, 0)
+        }
+        let line = raw.trim()
+        if line.is_empty() {
+            continue(s, screen)
+        }
+        if line == "/quit" || line == "/exit" {
+            break (screen, 0)
+        }
+        let turned = try {
+            let token = freebloodhand.auth.access_token(false)?
+            let s = freebloodhand.agent.start_task(move s, line)?
+            let (s, _, summary) = freebloodhand.agent.run_turn(move s, token, true)?
+            show_reply(summary)?
+            s
+        } catch {
+            freebloodhand.auth.AuthError { message, .. } => {
+                freebloodhand.display.line(message)
+                break (screen, 1)
+            },
+            freebloodhand.model.ModelError { message, body, .. } => {
+                freebloodhand.display.line("$message $body")
+                break (screen, 1)
+            },
+            freebloodhand.agent.AgentError { message } => {
+                freebloodhand.display.line(message)
+                break (screen, 1)
+            },
+            std.sys.IoError { path, .. } => {
+                freebloodhand.display.line("I/O error: $path")
+                break (screen, 1)
+            },
+            std.Malformed { .. } => {
+                freebloodhand.display.line("malformed data")
+                break (screen, 1)
+            },
+        }
+        continue(turned, screen)
+    }
+}
+
+priv fn interactive_tui() -> u8 needs { std.sys.Host } {
+    let cwd = std.sys.Env.var("PWD") ?? "."
+    let model = std.sys.Env.var("FREEBLOODHAND_MODEL") ?? "gpt-6.1-sol"
+    let opened = try {
+        freebloodhand.agent.open_session(sessions_root(), cwd, model.clone())?
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $path")
+            return 1
+        },
+        std.os.Errno { .. } => {
+            std.sys.Stdio.eprintln("system error")
+            return 1
+        },
+    }
+    let screen = try {
+        freebloodhand.tui.open(move status_line(model))?
+    } catch {
+        std.sys.IoError { .. } => return interactive_plain(),
+    }
+    freebloodhand.display.line("freebloodhand. Type a task, or /quit.")
+    let (screen, code) = tui_session(move screen, move opened)
+    freebloodhand.tui.close(move screen)
+    code
+}
+
+priv fn interactive() -> u8 needs { std.sys.Host } {
+    freebloodhand.tui.cleanup_stale()
+    if freebloodhand.tui.available() {
+        interactive_tui()
+    } else {
+        interactive_plain()
     }
 }
 
