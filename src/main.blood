@@ -1,0 +1,7 @@
+namespace freebloodhand
+
+/// Program entry. Command handling lives in the terminal interface.
+pub fn main() -> u8 needs { std.sys.Host } {
+    let _ = try freebloodhand.httpcurl.cleanup_leftovers()
+    freebloodhand.dispatch(std.os.args())
+}
