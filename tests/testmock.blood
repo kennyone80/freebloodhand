@@ -28,7 +28,7 @@ pub fn start(dir: str, script_json: str) -> (std.sys.IoChild, u16, str) needs { 
         std.sys.Fs.remove(log_path)?
     }
     let cmd = std.sys.command("python3")
-    std.sys.arg(mut cmd, "testsupport/mock_server.py")
+    std.sys.arg(mut cmd, "tests/testsupport/mock_server.py")
     std.sys.arg(mut cmd, port_path.clone())
     std.sys.arg(mut cmd, script_path)
     std.sys.arg(mut cmd, log_path.clone())

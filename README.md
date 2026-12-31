@@ -34,6 +34,8 @@ blood build
 ./freebloodhand login
 ```
 
+The code lives in `src/`: sign-in in `src/auth/`, the model client in `src/model/`, the agent loop in `src/agent/`, the terminal commands in `src/cli/`, and a small entry in `src/main.blood`. Tests are in `tests/`. The benchmark is in `bench/`. Longer notes are in `docs/`.
+
 `login` opens the browser. Sign in with the ChatGPT account that has the subscription, and allow plan usage. After that:
 
 ```sh
@@ -54,6 +56,8 @@ Linux needs glibc 2.27+, Clang 16+, and an Intel Haswell / AMD Zen CPU or newer.
 curl -fsSL https://github.com/anomalyco/blood/raw/v0.0.22/tools/install/install.sh -o install.sh && sh install.sh --version 0.0.22
 export PATH="$HOME/.blood/bin:$PATH"
 blood build
+blood check
+blood lint
 blood test
 ./freebloodhand login
 ```

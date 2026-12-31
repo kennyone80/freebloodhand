@@ -3,4 +3,9 @@ Package {
     version: "0.1.0"
     entry: "freebloodhand.main"
     toolchain: "0.0.22"
+    src: "."
+    batches: [
+        Batch { name: "app", include: ["src"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["tests"] }
+    ]
 }
