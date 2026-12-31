@@ -1,0 +1,77 @@
+namespace freebloodhand.auth
+
+test "jwt claims parse subject and email" {
+    let token = "aaa.eyJzdWIiOiJ1c2VyLTEiLCJlbWFpbCI6ImFAYi5jIn0.sig"
+    let claims = jwt_claims(token)?
+    assert freebloodhand.jsonx.field_str(claims.clone(), "sub") == .Some("user-1")
+    assert freebloodhand.jsonx.field_str(claims, "email") == .Some("a@b.c")
+}
+
+test "refresh replaces an expired access token from a local mock" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.SystemStdio, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.with_prefix("fbh-auth")?
+        std.sys.Env.Test.set("FREEBLOODHAND_HOME", dir.path())
+        std.sys.Env.Test.set("PATH", "/usr/bin:/bin")
+        std.sys.Env.Test.set("TMPDIR", dir.path())
+        let script = r#"{"requests":1,"replies":[{"status":200,"content_type":"application/json","body":"{\"access_token\":\"new-access\",\"refresh_token\":\"new-refresh\",\"expires_in\":3600,\"scope\":\"openid chatgpt.tokens.use.direct\"}"}]}"#
+        let started = try {
+            freebloodhand.testmock.start(dir.path(), script)?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        let (child, port, _) = started
+        std.sys.Env.Test.set("FREEBLOODHAND_AUTH_BASE", "http://127.0.0.1:$port")
+        let store = r#"{"active":"user-1","accounts":{"user-1":{"subject":"user-1","email":"a@b.c","client_id":"issued-client","refresh_token":"old-refresh","access_token":"old-access","expires_at":1,"plan_usage":true}}}"#
+        let token = try {
+            save_store(freebloodhand.jsonx.parse(store)?)?
+            access_token(false)?
+        } catch {
+            e => {
+                std.sys.IoChild.abort(move child)
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        try {
+            assert token == "new-access"
+            let data = load_store()?
+            let acct = active_account(data) ?? freebloodhand.jsonx.jnull()
+            assert freebloodhand.jsonx.field_str(acct.clone(), "refresh_token") == .Some("new-refresh")
+        } catch {
+            e => {
+                std.sys.IoChild.abort(move child)
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        try {
+            let _ = std.sys.IoChild.wait(move child)?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        std.r#test.TempDir.close(move dir)?
+    }
+}
+
+test "status reports signed-out without printing tokens" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.with_prefix("fbh-status")?
+        std.sys.Env.Test.set("FREEBLOODHAND_HOME", dir.path())
+        let text = try {
+            status_text()?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        assert text.contains("Not signed in")
+        std.r#test.TempDir.close(move dir)?
+    }
+}

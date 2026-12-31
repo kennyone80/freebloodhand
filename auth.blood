@@ -1,0 +1,544 @@
+namespace freebloodhand.auth
+
+pub struct AuthError {
+    pub message: str,
+    pub need_login: bool,
+}
+
+impl std.Show for AuthError {
+    fn show(x: Self, mut s: str) {
+        s.push(x.message)
+    }
+}
+
+pub const DYNAMIC_CLIENT_ID: str = "dynamic_agent_client"
+pub const RESOURCE: str = "https://api.openai.com/v1"
+pub const PLAN_SCOPE: str = "chatgpt.tokens.use.direct"
+pub const SCOPE: str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+pub const CALLBACK_PATH: str = "/auth/callback"
+pub const REFRESH_MARGIN_S: f64 = 300.0
+
+pub fn home() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("FREEBLOODHAND_HOME") is .Some(h) {
+        h
+    } else {
+        let hd = std.sys.home_dir() ?? "/tmp"
+        std.path.join(hd, ".freebloodhand")
+    }
+}
+
+pub fn auth_base() -> str needs { std.sys.Env } {
+    let raw = std.sys.Env.var("FREEBLOODHAND_AUTH_BASE") ?? "https://auth.openai.com"
+    if raw.ends_with("/") { raw[0..raw.len() - 1].clone() } else { raw }
+}
+
+pub fn api_base() -> str needs { std.sys.Env } {
+    let raw = std.sys.Env.var("FREEBLOODHAND_API_BASE") ?? RESOURCE
+    if raw.ends_with("/") { raw[0..raw.len() - 1].clone() } else { raw }
+}
+
+priv fn now_s() -> f64 needs { std.sys.Clock } {
+    std.time.wall_ns().to_f64() / 1_000_000_000.0
+}
+
+priv fn auth_path() -> str needs { std.sys.Env } {
+    std.path.join(home(), "auth.json")
+}
+
+priv fn host_id_path() -> str needs { std.sys.Env } {
+    std.path.join(home(), "host_id")
+}
+
+priv fn ensure_home() -> () needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(home())?
+}
+
+priv fn write_private(path: str, text: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, text)?
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 384u32)?
+}
+
+pub fn load_store() -> std.json.Value needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path = auth_path()
+    if !std.sys.Fs.exists(path)? {
+        return freebloodhand.jsonx.jobject(["active", "accounts"], [freebloodhand.jsonx.jnull(), freebloodhand.jsonx.jobject([], [])])
+    }
+    let text = std.sys.Fs.read_text(path)?
+    freebloodhand.jsonx.parse(text) ?? freebloodhand.jsonx.jobject(["active", "accounts"], [freebloodhand.jsonx.jnull(), freebloodhand.jsonx.jobject([], [])])
+}
+
+pub fn save_store(data: std.json.Value) -> () needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    ensure_home()?
+    write_private(auth_path(), freebloodhand.jsonx.encode(data))?
+}
+
+pub fn host_id() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    ensure_home()?
+    let path = host_id_path()
+    if std.sys.Fs.exists(path)? {
+        let value = std.sys.Fs.read_text(path)?.trim()
+        if value.starts_with("urn:uuid:") {
+            return value
+        }
+    }
+    let id = std.Uuid.v4()?
+    let value = "urn:uuid:${std.Uuid.text(id)}"
+    write_private(path, "$value\n")?
+    value
+}
+
+pub fn active_account(data: std.json.Value) -> Option<std.json.Value> {
+    let .Some(active) = freebloodhand.jsonx.field_str(data.clone(), "active") else { return .None }
+    let .Some(accounts) = freebloodhand.jsonx.field(data, "accounts") else { return .None }
+    freebloodhand.jsonx.field(accounts, active)
+}
+
+pub fn jwt_claims(token: str) -> std.json.Value fails { AuthError } {
+    let raw = freebloodhand.b64.jwt_payload_bytes(token) ?? fail AuthError { message: "malformed ID token", need_login: false }
+    let text = std.text.from_utf8(raw) ?? fail AuthError { message: "malformed ID token", need_login: false }
+    freebloodhand.jsonx.parse(text) ?? fail AuthError { message: "malformed ID token", need_login: false }
+}
+
+pub fn check_id_token(id_token: str, client_id: str, nonce: str) -> std.json.Value needs { std.sys.Env, std.sys.Clock } fails { AuthError } {
+    let claims = jwt_claims(id_token)?
+    let iss = freebloodhand.jsonx.field_str(claims.clone(), "iss") ?? ""
+    if iss != auth_base() {
+        fail AuthError { message: "ID token issuer does not match", need_login: false }
+    }
+    let aud_ok = if freebloodhand.jsonx.field(claims.clone(), "aud") is .Some(aud) {
+        if freebloodhand.jsonx.as_str(aud.clone()) is .Some(one) {
+            one == client_id
+        } else {
+            let n = freebloodhand.jsonx.list_len(aud.clone())
+            let found = false
+            for i in 0..n {
+                if freebloodhand.jsonx.list_at(aud.clone(), i) is .Some(item) {
+                    if freebloodhand.jsonx.as_str(item) == .Some(client_id.clone()) {
+                        found = true
+                    }
+                }
+            }
+            found
+        }
+    } else {
+        false
+    }
+    if !aud_ok {
+        fail AuthError { message: "ID token audience does not match the issued client ID", need_login: false }
+    }
+    let exp = freebloodhand.jsonx.field_f64(claims.clone(), "exp") ?? 0.0
+    if exp < now_s() - 60.0 {
+        fail AuthError { message: "ID token has expired", need_login: false }
+    }
+    let got_nonce = freebloodhand.jsonx.field_str(claims.clone(), "nonce") ?? ""
+    if got_nonce != nonce {
+        fail AuthError { message: "ID token nonce does not match this sign-in", need_login: false }
+    }
+    if freebloodhand.jsonx.field_str(claims.clone(), "sub") is .None {
+        fail AuthError { message: "ID token has no subject", need_login: false }
+    }
+    claims
+}
+
+priv fn random_token(n: u64) -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes = std.sys.Random.bytes(n)?
+    freebloodhand.b64.encode_url(bytes.view_of())
+}
+
+priv fn pkce_challenge(verifier: str) -> str {
+    let bytes = std.bytes.of_str(verifier)
+    let digest = std.crypto.sha256(bytes.view_of())
+    freebloodhand.b64.encode_url(digest)
+}
+
+priv fn terminal_refresh(code: str) -> bool {
+    code == "invalid_grant" || code == "invalid_refresh_token" || code == "token_expired" || code == "refresh_token_expired" || code == "refresh_token_invalidated" || code == "refresh_token_reused"
+}
+
+priv fn apply_token(acct: std.json.Value, token: std.json.Value) -> std.json.Value needs { std.sys.Clock } fails { AuthError } {
+    let access = freebloodhand.jsonx.field_str(token.clone(), "access_token") ?? fail AuthError { message: "token response is missing access_token", need_login: false }
+    let refresh = freebloodhand.jsonx.field_str(token.clone(), "refresh_token") ?? fail AuthError { message: "token response is missing refresh_token", need_login: false }
+    let expires_in = freebloodhand.jsonx.field_f64(token.clone(), "expires_in") ?? fail AuthError { message: "token response is missing expires_in", need_login: false }
+    let scope = freebloodhand.jsonx.field_str(token.clone(), "scope") ?? ""
+    let plan = scope.contains(PLAN_SCOPE) || (freebloodhand.jsonx.field_bool(acct.clone(), "plan_usage") ?? false)
+    let out = freebloodhand.jsonx.set_field(acct, "access_token", freebloodhand.jsonx.jstr(access))
+    let out = freebloodhand.jsonx.set_field(out, "refresh_token", freebloodhand.jsonx.jstr(refresh))
+    let out = freebloodhand.jsonx.set_field(out, "expires_at", freebloodhand.jsonx.jnum_text("${now_s() + expires_in}"))
+    let out = freebloodhand.jsonx.set_field(out, "plan_usage", freebloodhand.jsonx.jbool(plan || scope.contains(PLAN_SCOPE)))
+    let out = freebloodhand.jsonx.set_field(out, "scopes", freebloodhand.jsonx.jstr(scope))
+    if freebloodhand.jsonx.field_str(token, "id_token") is .Some(id) {
+        freebloodhand.jsonx.set_field(out, "id_token", freebloodhand.jsonx.jstr(id))
+    } else {
+        out
+    }
+}
+
+priv fn clear_tokens(acct: std.json.Value) -> std.json.Value {
+    let out = freebloodhand.jsonx.remove_field(acct, "access_token")
+    let out = freebloodhand.jsonx.remove_field(out, "refresh_token")
+    let out = freebloodhand.jsonx.remove_field(out, "id_token")
+    freebloodhand.jsonx.remove_field(out, "expires_at")
+}
+
+pub fn access_token(force_refresh: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { AuthError, std.sys.IoError, std.Malformed } {
+    let data = load_store()?
+    let .Some(acct) = active_account(data.clone()) else {
+        fail AuthError { message: "not signed in with ChatGPT; run `freebloodhand login`", need_login: true }
+    }
+    if freebloodhand.jsonx.field_str(acct.clone(), "refresh_token") is .None {
+        fail AuthError { message: "not signed in with ChatGPT; run `freebloodhand login`", need_login: true }
+    }
+    let expires = freebloodhand.jsonx.field_f64(acct.clone(), "expires_at") ?? 0.0
+    if !force_refresh && expires - REFRESH_MARGIN_S > now_s() {
+        return freebloodhand.jsonx.field_str(acct, "access_token") ?? fail AuthError { message: "stored access token is missing", need_login: true }
+    }
+    let client_id = freebloodhand.jsonx.field_str(acct.clone(), "client_id") ?? fail AuthError { message: "stored client ID is missing", need_login: true }
+    let refresh = freebloodhand.jsonx.field_str(acct.clone(), "refresh_token") ?? ""
+    let form = freebloodhand.urlx.encode_form(
+        ["grant_type", "client_id", "refresh_token", "resource"],
+        ["refresh_token", client_id, refresh, RESOURCE],
+    )
+    let url = "${auth_base()}/api/accounts/oauth/token"
+    let reply = try {
+        freebloodhand.httpcurl.post_form(url, form)?
+    } catch {
+        freebloodhand.httpcurl.HttpError { message } => fail AuthError { message: "token refresh failed ($message)", need_login: false },
+        std.sys.IoError { path, .. } => fail AuthError { message: "token refresh failed ($path)", need_login: false },
+    }
+    if reply.status < 200 || reply.status >= 300 {
+        let code = freebloodhand.jsonx.error_code(reply.body) ?? ""
+        if terminal_refresh(code) {
+            let sub = freebloodhand.jsonx.field_str(data.clone(), "active") ?? ""
+            let accounts = freebloodhand.jsonx.field(data.clone(), "accounts") ?? freebloodhand.jsonx.jobject([], [])
+            let cleared = clear_tokens(acct)
+            let accounts = freebloodhand.jsonx.set_field(accounts, sub, cleared)
+            let data = freebloodhand.jsonx.set_field(data, "accounts", accounts)
+            save_store(data)?
+            fail AuthError { message: "the ChatGPT sign-in is no longer valid ($code); run `freebloodhand login`", need_login: true }
+        }
+        fail AuthError { message: "token refresh failed (HTTP ${reply.status}, $code)", need_login: false }
+    }
+    let token = freebloodhand.jsonx.parse(reply.body) ?? fail AuthError { message: "token refresh returned invalid JSON", need_login: false }
+    let updated = apply_token(acct, token)?
+    let sub = freebloodhand.jsonx.field_str(data.clone(), "active") ?? ""
+    let accounts = freebloodhand.jsonx.field(data.clone(), "accounts") ?? freebloodhand.jsonx.jobject([], [])
+    let accounts = freebloodhand.jsonx.set_field(accounts, sub, updated.clone())
+    let data = freebloodhand.jsonx.set_field(data, "accounts", accounts)
+    save_store(data)?
+    freebloodhand.jsonx.field_str(updated, "access_token") ?? fail AuthError { message: "refreshed access token is missing", need_login: false }
+}
+
+priv fn html_page(text: str) -> str {
+    "<!doctype html><meta charset=utf-8><title>Freebloodhand</title><body style='font-family:system-ui;padding:3em'><p>$text</p></body>"
+}
+
+priv fn http_response(status: u64, body: str) -> str {
+    let reason = if status == 200 { "OK" } else { "ERR" }
+    "HTTP/1.1 $status $reason\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+}
+
+priv fn read_http(client: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    while true {
+        let n = std.sys.Net.recv_upto(client, mut buf, 4096)?
+        if n == 0 { break }
+        let text = buf.to_str() ?? ""
+        if text.contains("\r\n\r\n") { break }
+        if buf.len() > 65536 { break }
+    }
+    buf.to_str() ?? ""
+}
+
+/// Wait for one browser callback on 127.0.0.1. `listener` stays owned by the caller.
+pub fn wait_callback(listener: std.os.Fd, state: str, timeout_s: u64) -> Map<str, str> needs { std.sys.Net, std.sys.Clock } fails { AuthError, std.sys.IoError } {
+    let started = now_s()
+    let client = std.sys.Net.accept(listener)?
+    if now_s() - started > timeout_s.to_f64() {
+        std.sys.Net.close_quiet(move client)
+        fail AuthError { message: "timed out waiting for the browser sign-in", need_login: false }
+    }
+    let req = try {
+        read_http(client)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Net.close_quiet(move client)
+            fail std.sys.IoError { kind, path }
+        },
+    }
+    let first = if req.lines().len() > 0 { req.lines()[0].clone() } else { "" }
+    let parts = first.split(" ")
+    let target = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let (path, query) = freebloodhand.urlx.path_and_query(target)
+    let q = freebloodhand.urlx.query_map(query)
+    let status: u64 = if path != CALLBACK_PATH {
+        404
+    } else if (q.get("state") ?? "") != state {
+        400
+    } else if q.contains("error") || (q.get("code") ?? "").is_empty() {
+        400
+    } else {
+        200
+    }
+    let page = if path != CALLBACK_PATH {
+        html_page("Not found.")
+    } else if (q.get("state") ?? "") != state {
+        html_page("This sign-in link does not match the pending Freebloodhand sign-in.")
+    } else if q.contains("error") {
+        html_page("ChatGPT was not connected. You can close this window.")
+    } else if (q.get("code") ?? "").is_empty() {
+        html_page("The callback did not contain an authorization code.")
+    } else {
+        html_page("You can close this window. Return to Freebloodhand to check your sign-in status.")
+    }
+    let sent = try {
+        std.sys.Net.send(client, http_response(status, page))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    std.sys.Net.close_quiet(move client)
+    if !sent {
+        fail std.sys.io(std.sys.IoKind.Other { code: 1 }, "callback reply")
+    }
+    if path != CALLBACK_PATH {
+        fail AuthError { message: "callback path was not /auth/callback", need_login: false }
+    }
+    if (q.get("state") ?? "") != state {
+        fail AuthError { message: "callback state did not match", need_login: false }
+    }
+    q
+}
+
+pub fn bind_callback(port: u16) -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = try {
+        std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})?
+    } catch {
+        std.sys.IoError { .. } => {
+            if port == 0 {
+                fail std.sys.io(std.sys.IoKind.Denied, "callback port")
+            }
+            std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        },
+    }
+    errdefer std.sys.Net.close_quiet(move listener)
+    let bound = std.sys.Net.local_port(listener)?
+    (move listener, bound)
+}
+
+priv fn open_browser(url: str) -> () needs { std.sys.Process, std.sys.Env } {
+    let mac = std.sys.Env.var("FREEBLOODHAND_OPEN") ?? ""
+    let prog = if !mac.is_empty() {
+        mac
+    } else if std.sys.Env.var("OSTYPE") is .Some(o) && o.contains("darwin") {
+        "open"
+    } else {
+        "xdg-open"
+    }
+    // macOS uname is Darwin; prefer `open` when the binary exists via trying open then xdg-open.
+    let cmd = std.sys.command(if prog == "xdg-open" { "open" } else { prog.clone() })
+    std.sys.arg(mut cmd, url.clone())
+    let first: Option<std.sys.Output> = try {
+        .Some(std.sys.Process.run_status(cmd)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    if first is .Some(out) {
+        match out.status {
+            .Code { code } => { if code == 0 { return } },
+            .Signal { .. } | .Unknown => {},
+        }
+    }
+    let cmd2 = std.sys.command("xdg-open")
+    std.sys.arg(mut cmd2, url)
+    let _ = try {
+        std.sys.Process.run_status(cmd2)?
+    } catch {
+        std.sys.IoError { .. } => std.sys.Output { status: std.sys.Exit.Unknown, stdout: "", stderr: "" },
+    }
+}
+
+pub fn login(port: u16, open: bool, notify_url: bool) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Stdio } fails { AuthError, std.sys.IoError, std.Malformed, std.os.Errno } {
+    let data = load_store()?
+    let existing = active_account(data.clone())
+    let reauth = existing is .Some(acct) && freebloodhand.jsonx.field_str(acct, "client_id") is .Some(_)
+    let client_id = if reauth {
+        if existing is .Some(acct) { freebloodhand.jsonx.field_str(acct, "client_id") ?? DYNAMIC_CLIENT_ID } else { DYNAMIC_CLIENT_ID }
+    } else {
+        DYNAMIC_CLIENT_ID
+    }
+    let verifier = random_token(32)?
+    let state = random_token(32)?
+    let nonce = random_token(32)?
+    let hid = host_id()?
+    let (listener, bound) = bind_callback(port)?
+    let redirect = "http://127.0.0.1:$bound$CALLBACK_PATH"
+    let challenge = pkce_challenge(verifier)
+    let keys: Vec<str> = ["client_id", "response_type", "redirect_uri", "scope", "resource", "state", "nonce", "code_challenge", "code_challenge_method", "ext_agent_host_id"]
+    let values: Vec<str> = [client_id.clone(), "code", redirect.clone(), SCOPE, RESOURCE, state.clone(), nonce.clone(), challenge, "S256", hid.clone()]
+    if reauth {
+        if existing is .Some(acct) {
+            if freebloodhand.jsonx.field_str(acct, "email") is .Some(email) {
+                keys.push("login_hint")
+                values.push(email)
+            }
+        }
+    } else {
+        keys.push("agent_name_hint")
+        values.push("Freehand")
+    }
+    let url = "${auth_base()}/api/accounts/authorize?${freebloodhand.urlx.encode_form(keys, values)}"
+    try {
+        std.sys.Stdio.write_out("Continue with ChatGPT in your browser. If it does not open, visit:\n$url\n")?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Net.close_quiet(move listener)
+            fail std.sys.IoError { kind, path }
+        },
+    }
+    if open {
+        open_browser(url)
+    }
+    let q = try {
+        wait_callback(listener, state, 600)?
+    } catch {
+        AuthError { message, need_login } => {
+            std.sys.Net.close_quiet(move listener)
+            fail AuthError { message, need_login }
+        },
+        std.sys.IoError { kind, path } => {
+            std.sys.Net.close_quiet(move listener)
+            fail std.sys.IoError { kind, path }
+        },
+    }
+    std.sys.Net.close_quiet(move listener)
+    if q.contains("error") {
+        let err = q.get("error") ?? "error"
+        fail AuthError { message: "ChatGPT sign-in was not completed ($err)", need_login: false }
+    }
+    let issued = q.get("client_id") ?? ""
+    let issued = if reauth {
+        if !issued.is_empty() && issued != client_id {
+            fail AuthError { message: "the callback returned a different client ID than this registration; not saved", need_login: false }
+        }
+        client_id.clone()
+    } else {
+        if issued.is_empty() || issued == DYNAMIC_CLIENT_ID {
+            fail AuthError { message: "registration incomplete: the callback did not contain an issued client ID", need_login: false }
+        }
+        issued
+    }
+    let code = q.get("code") ?? ""
+    let form = freebloodhand.urlx.encode_form(
+        ["grant_type", "client_id", "code", "code_verifier", "redirect_uri", "resource"],
+        ["authorization_code", issued.clone(), code, verifier, redirect, RESOURCE],
+    )
+    let reply = try {
+        freebloodhand.httpcurl.post_form("${auth_base()}/api/accounts/oauth/token", form)?
+    } catch {
+        freebloodhand.httpcurl.HttpError { message } => fail AuthError { message: "code exchange failed ($message)", need_login: false },
+        std.sys.IoError { path, .. } => fail AuthError { message: "code exchange failed ($path)", need_login: false },
+    }
+    if reply.status < 200 || reply.status >= 300 {
+        let err = freebloodhand.jsonx.error_code(reply.body) ?? "no error code"
+        fail AuthError { message: "code exchange failed (HTTP ${reply.status}, $err); run `freebloodhand login` again", need_login: false }
+    }
+    let token = freebloodhand.jsonx.parse(reply.body) ?? fail AuthError { message: "token response was not JSON", need_login: false }
+    let id_token = freebloodhand.jsonx.field_str(token.clone(), "id_token") ?? fail AuthError { message: "token response did not contain an ID token", need_login: false }
+    let claims = check_id_token(id_token, issued.clone(), nonce)?
+    let sub = freebloodhand.jsonx.field_str(claims.clone(), "sub") ?? ""
+    if reauth {
+        if existing is .Some(acct) {
+            if freebloodhand.jsonx.field_str(acct, "subject") is .Some(old) && old != sub {
+                fail AuthError { message: "signed in as a different account; use `freebloodhand login --new-account` to add it", need_login: false }
+            }
+        }
+    }
+    let prev = if freebloodhand.jsonx.field(data.clone(), "accounts") is .Some(accounts) {
+        freebloodhand.jsonx.field(accounts, sub.clone()) ?? freebloodhand.jsonx.jobject([], [])
+    } else {
+        freebloodhand.jsonx.jobject([], [])
+    }
+    let acct = freebloodhand.jsonx.set_field(prev, "subject", freebloodhand.jsonx.jstr(sub.clone()))
+    let acct = freebloodhand.jsonx.set_field(acct, "email", freebloodhand.jsonx.jstr(freebloodhand.jsonx.field_str(claims.clone(), "email") ?? ""))
+    let acct = freebloodhand.jsonx.set_field(acct, "issuer", freebloodhand.jsonx.jstr(freebloodhand.jsonx.field_str(claims, "iss") ?? ""))
+    let acct = freebloodhand.jsonx.set_field(acct, "client_id", freebloodhand.jsonx.jstr(issued))
+    let acct = freebloodhand.jsonx.set_field(acct, "ext_agent_host_id", freebloodhand.jsonx.jstr(hid))
+    let acct = apply_token(acct, token)?
+    let accounts = freebloodhand.jsonx.field(data.clone(), "accounts") ?? freebloodhand.jsonx.jobject([], [])
+    let accounts = freebloodhand.jsonx.set_field(accounts, sub.clone(), acct.clone())
+    let data = freebloodhand.jsonx.set_field(data, "accounts", accounts)
+    let data = freebloodhand.jsonx.set_field(data, "active", freebloodhand.jsonx.jstr(sub))
+    save_store(data)?
+    let _ = notify_url
+    acct
+}
+
+pub fn logout() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { AuthError, std.sys.IoError, std.Malformed } {
+    let data = load_store()?
+    let .Some(acct) = active_account(data.clone()) else { return true }
+    if freebloodhand.jsonx.field_str(acct.clone(), "refresh_token") is .None {
+        return true
+    }
+    let refresh = freebloodhand.jsonx.field_str(acct.clone(), "refresh_token") ?? ""
+    let client_id = freebloodhand.jsonx.field_str(acct.clone(), "client_id") ?? ""
+    let revoked = false
+    let well = try {
+        freebloodhand.httpcurl.get("${auth_base()}/.well-known/openid-configuration", ["Accept: application/json"])?
+    } catch {
+        freebloodhand.httpcurl.HttpError { .. } => freebloodhand.httpcurl.Reply { status: 0, body: "", content_type: "" },
+        std.sys.IoError { .. } => freebloodhand.httpcurl.Reply { status: 0, body: "", content_type: "" },
+    }
+    if well.status == 200 {
+        if (freebloodhand.jsonx.parse(well.body) ?? freebloodhand.jsonx.jnull()) is .Object { .. } {
+            let cfg = freebloodhand.jsonx.parse(well.body) ?? freebloodhand.jsonx.jobject([], [])
+            if freebloodhand.jsonx.field_str(cfg, "revocation_endpoint") is .Some(endpoint) {
+                let form = freebloodhand.urlx.encode_form(
+                    ["token", "token_type_hint", "client_id"],
+                    [refresh, "refresh_token", client_id],
+                )
+                let reply = try {
+                    freebloodhand.httpcurl.post_form(endpoint, form)?
+                } catch {
+                    freebloodhand.httpcurl.HttpError { .. } => freebloodhand.httpcurl.Reply { status: 0, body: "", content_type: "" },
+                    std.sys.IoError { .. } => freebloodhand.httpcurl.Reply { status: 0, body: "", content_type: "" },
+                }
+                if reply.status >= 200 && reply.status < 300 {
+                    revoked = true
+                }
+            }
+        }
+    }
+    let sub = freebloodhand.jsonx.field_str(data.clone(), "active") ?? ""
+    let accounts = freebloodhand.jsonx.field(data.clone(), "accounts") ?? freebloodhand.jsonx.jobject([], [])
+    let accounts = freebloodhand.jsonx.set_field(accounts, sub, clear_tokens(acct))
+    let data = freebloodhand.jsonx.set_field(data, "accounts", accounts)
+    save_store(data)?
+    revoked
+}
+
+pub fn status_text() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let data = load_store()?
+    let .Some(acct) = active_account(data) else {
+        return "Not signed in with ChatGPT (`freebloodhand login`).\n"
+    }
+    if freebloodhand.jsonx.field_str(acct.clone(), "refresh_token") is .None {
+        return "Not signed in with ChatGPT (`freebloodhand login`).\n"
+    }
+    let who = freebloodhand.jsonx.field_str(acct.clone(), "email") ?? (freebloodhand.jsonx.field_str(acct.clone(), "subject") ?? "unknown")
+    let out = "Signed in with ChatGPT as $who\n"
+    if freebloodhand.jsonx.field_bool(acct.clone(), "plan_usage") ?? false {
+        out.push("Plan usage is enabled for this sign-in.\n")
+    } else {
+        out.push("Plan usage is not enabled for this sign-in; run `freebloodhand login` again and allow it.\n")
+    }
+    let left = (freebloodhand.jsonx.field_f64(acct, "expires_at") ?? 0.0) - now_s()
+    if left > 0.0 {
+        let mins = (left / 60.0).to_u64()
+        out.push("Access token: valid for $mins min (refreshed automatically)\n")
+    } else {
+        out.push("Access token: expired (refreshed automatically)\n")
+    }
+    out
+}

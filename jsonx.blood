@@ -1,0 +1,188 @@
+namespace freebloodhand.jsonx
+
+/// Parse JSON text into a dynamic value.
+pub fn parse(text: str) -> std.json.Value fails { std.json.Bad } {
+    std.json.decode<std.json.Value>(text)?
+}
+
+/// Compact JSON text.
+pub fn encode(v: std.json.Value) -> str {
+    "$v"
+}
+
+pub fn as_str(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        .Null | .Bool { .. } | .Number { .. } | .List { .. } | .Object { .. } => .None,
+    }
+}
+
+pub fn as_bool(v: std.json.Value) -> Option<bool> {
+    match v {
+        .Bool { value } => .Some(value),
+        .Null | .Str { .. } | .Number { .. } | .List { .. } | .Object { .. } => .None,
+    }
+}
+
+pub fn as_number_text(v: std.json.Value) -> Option<str> {
+    match v {
+        .Number { value } => .Some(value.text.clone()),
+        .Null | .Bool { .. } | .Str { .. } | .List { .. } | .Object { .. } => .None,
+    }
+}
+
+pub fn as_f64(v: std.json.Value) -> Option<f64> {
+    let .Some(text) = as_number_text(v) else { return .None }
+    try {
+        .Some(std.num.parse_f64(text)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+pub fn field(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    try {
+        .Some(v.get(key)?)
+    } catch {
+        NotFound { .. } => .None,
+    }
+}
+
+pub fn field_str(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(f) = field(v, key) else { return .None }
+    as_str(f)
+}
+
+pub fn field_f64(v: std.json.Value, key: str) -> Option<f64> {
+    let .Some(f) = field(v, key) else { return .None }
+    as_f64(f)
+}
+
+pub fn field_bool(v: std.json.Value, key: str) -> Option<bool> {
+    let .Some(f) = field(v, key) else { return .None }
+    as_bool(f)
+}
+
+pub fn list_len(v: std.json.Value) -> u64 {
+    match v {
+        .List { items } => items.len(),
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .Object { .. } => 0,
+    }
+}
+
+pub fn list_at(v: std.json.Value, i: u64) -> Option<std.json.Value> {
+    try {
+        .Some(v.at(i)?)
+    } catch {
+        NotFound { .. } => .None,
+    }
+}
+
+pub fn jstr(s: str) -> std.json.Value {
+    .Str { value: s.clone() }
+}
+
+pub fn jbool(b: bool) -> std.json.Value {
+    .Bool { value: b }
+}
+
+pub fn jnum_text(text: str) -> std.json.Value {
+    .Number { value: std.json.Number { text: text.clone() } }
+}
+
+pub fn jnull() -> std.json.Value {
+    .Null
+}
+
+pub fn jlist(items: Vec<std.json.Value>) -> std.json.Value {
+    let buf = std.buf.new<std.json.Value>()
+    for item in items {
+        buf.push(item.clone())
+    }
+    .List { items: buf }
+}
+
+pub fn jobject(keys: Vec<str>, values: Vec<std.json.Value>) -> std.json.Value {
+    let k = std.buf.new<str>()
+    let v = std.buf.new<std.json.Value>()
+    let n = if keys.len() < values.len() { keys.len() } else { values.len() }
+    for i in 0..n {
+        k.push(keys[i].clone())
+        v.push(values[i].clone())
+    }
+    .Object { keys: k, values: v }
+}
+
+pub fn obj1(k1: str, v1: std.json.Value) -> std.json.Value {
+    jobject([k1.clone()], [v1.clone()])
+}
+
+pub fn obj2(k1: str, v1: std.json.Value, k2: str, v2: std.json.Value) -> std.json.Value {
+    jobject([k1.clone(), k2.clone()], [v1.clone(), v2.clone()])
+}
+
+pub fn obj3(k1: str, v1: std.json.Value, k2: str, v2: std.json.Value, k3: str, v3: std.json.Value) -> std.json.Value {
+    jobject([k1.clone(), k2.clone(), k3.clone()], [v1.clone(), v2.clone(), v3.clone()])
+}
+
+/// Replace or insert a field on an object. Non-objects are returned unchanged.
+pub fn set_field(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    match v {
+        .Object { keys, values } => {
+            let k = std.buf.new<str>()
+            let vals = std.buf.new<std.json.Value>()
+            let n = if keys.len() < values.len() { keys.len() } else { values.len() }
+            let found = false
+            for i in 0..n {
+                if keys.get(i) == key {
+                    k.push(key.clone())
+                    vals.push(value.clone())
+                    found = true
+                } else {
+                    k.push(keys.get(i).clone())
+                    vals.push(values.get(i).clone())
+                }
+            }
+            if !found {
+                k.push(key.clone())
+                vals.push(value.clone())
+            }
+            .Object { keys: k, values: vals }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => v,
+    }
+}
+
+pub fn remove_field(v: std.json.Value, key: str) -> std.json.Value {
+    match v {
+        .Object { keys, values } => {
+            let k = std.buf.new<str>()
+            let vals = std.buf.new<std.json.Value>()
+            let n = if keys.len() < values.len() { keys.len() } else { values.len() }
+            for i in 0..n {
+                if keys.get(i) != key {
+                    k.push(keys.get(i).clone())
+                    vals.push(values.get(i).clone())
+                }
+            }
+            .Object { keys: k, values: vals }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => v,
+    }
+}
+
+pub fn error_code(body: str) -> Option<str> {
+    let parsed = parse(body) ?? return .None
+    if field(parsed.clone(), "error") is .Some(err) {
+        if as_str(err.clone()) is .Some(s) {
+            return .Some(s)
+        }
+        if field_str(err.clone(), "code") is .Some(code) {
+            return .Some(code)
+        }
+        if field_str(err, "type") is .Some(kind) {
+            return .Some(kind)
+        }
+    }
+    field_str(parsed, "code")
+}

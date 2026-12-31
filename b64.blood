@@ -1,0 +1,88 @@
+namespace freebloodhand.b64
+
+priv const URL: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+priv fn alphabet_index(alphabet: str, c: u8) -> Option<u8> {
+    for i in 0..alphabet.len() {
+        if alphabet.byte(i) == c {
+            return .Some(i.to_u8())
+        }
+    }
+    .None
+}
+
+priv fn encode_with(data: [u8], alphabet: str, pad: bool) -> str {
+    let out = ""
+    let n = data.len
+    let i: u64 = 0
+    while i < n {
+        let b0 = data[i]
+        let b1 = if i + 1 < n { data[i + 1] } else { 0u8 }
+        let b2 = if i + 2 < n { data[i + 2] } else { 0u8 }
+        let triple = (b0.to_u64() << 16) | (b1.to_u64() << 8) | b2.to_u64()
+        out.push(char_of(alphabet, ((triple >> 18) & 63).to_u8()))
+        out.push(char_of(alphabet, ((triple >> 12) & 63).to_u8()))
+        if i + 1 < n {
+            out.push(char_of(alphabet, ((triple >> 6) & 63).to_u8()))
+        } else if pad {
+            out.push("=")
+        }
+        if i + 2 < n {
+            out.push(char_of(alphabet, (triple & 63).to_u8()))
+        } else if pad {
+            out.push("=")
+        }
+        i += 3
+    }
+    out
+}
+
+priv fn char_of(alphabet: str, idx: u8) -> str {
+    let b = alphabet.byte(idx.to_u64())
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(b)
+    bytes.to_str() ?? ""
+}
+
+pub fn encode_url(data: [u8]) -> str {
+    encode_with(data, URL, false)
+}
+
+priv fn decode_with(text: str, alphabet: str) -> Vec<u8> fails { std.Malformed } {
+    let clean = text.replace("=", "").replace("\n", "").replace("\r", "")
+    let out: Vec<u8> = []
+    let n = clean.len()
+    let i: u64 = 0
+    while i < n {
+        let c0 = alphabet_index(alphabet, clean.byte(i)) ?? fail std.Malformed { at: i }
+        if i + 1 >= n {
+            fail std.Malformed { at: i }
+        }
+        let c1 = alphabet_index(alphabet, clean.byte(i + 1)) ?? fail std.Malformed { at: i + 1 }
+        out.push(((c0.to_u64() << 2) | (c1.to_u64() >> 4)).to_u8())
+        if i + 2 < n {
+            let c2 = alphabet_index(alphabet, clean.byte(i + 2)) ?? fail std.Malformed { at: i + 2 }
+            out.push((((c1.to_u64() & 15) << 4) | (c2.to_u64() >> 2)).to_u8())
+            if i + 3 < n {
+                let c3 = alphabet_index(alphabet, clean.byte(i + 3)) ?? fail std.Malformed { at: i + 3 }
+                out.push((((c2.to_u64() & 3) << 6) | c3.to_u64()).to_u8())
+            }
+        }
+        i += 4
+    }
+    out
+}
+
+pub fn decode_url(text: str) -> Vec<u8> fails { std.Malformed } {
+    decode_with(text, URL)?
+}
+
+/// Decode a JWT payload (second dotted part), adding the missing base64 padding.
+pub fn jwt_payload_bytes(token: str) -> Vec<u8> fails { std.Malformed } {
+    let parts = token.split(".")
+    if parts.len() < 2 {
+        fail std.Malformed { at: 0 }
+    }
+    let payload = parts[1].clone()
+    decode_url(payload)?
+}

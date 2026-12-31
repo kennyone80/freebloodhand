@@ -1,0 +1,13 @@
+namespace freebloodhand.jsonx
+
+test "parse object fields" {
+    let v = parse(r#"{"email":"a@b.c","n":12,"ok":true}"#)?
+    assert field_str(v.clone(), "email") == .Some("a@b.c")
+    assert field_f64(v.clone(), "n") == .Some(12.0)
+    assert field_bool(v, "ok") == .Some(true)
+}
+
+test "error_code reads oauth shapes" {
+    assert error_code(r#"{"error":"invalid_grant"}"#) == .Some("invalid_grant")
+    assert error_code(r#"{"error":{"code":"token_expired"}}"#) == .Some("token_expired")
+}

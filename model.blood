@@ -1,0 +1,219 @@
+namespace freebloodhand.model
+
+pub struct ModelError {
+    pub message: str,
+    pub status: u64,
+    pub body: str,
+}
+
+impl std.Show for ModelError {
+    fn show(x: Self, mut s: str) {
+        s.push(x.message)
+    }
+}
+
+pub fn user_item(text: str) -> std.json.Value {
+    let part = freebloodhand.jsonx.obj2("type", freebloodhand.jsonx.jstr("input_text"), "text", freebloodhand.jsonx.jstr(text))
+    freebloodhand.jsonx.obj3("type", freebloodhand.jsonx.jstr("message"), "role", freebloodhand.jsonx.jstr("user"), "content", freebloodhand.jsonx.jlist([part]))
+}
+
+pub fn note_item(text: str) -> std.json.Value {
+    let part = freebloodhand.jsonx.obj2("type", freebloodhand.jsonx.jstr("input_text"), "text", freebloodhand.jsonx.jstr(text))
+    freebloodhand.jsonx.obj3("type", freebloodhand.jsonx.jstr("message"), "role", freebloodhand.jsonx.jstr("developer"), "content", freebloodhand.jsonx.jlist([part]))
+}
+
+pub fn tool_result(call_id: str, output: str) -> std.json.Value {
+    freebloodhand.jsonx.obj3("type", freebloodhand.jsonx.jstr("function_call_output"), "call_id", freebloodhand.jsonx.jstr(call_id), "output", freebloodhand.jsonx.jstr(output))
+}
+
+pub fn bash_tool() -> std.json.Value {
+    let props = freebloodhand.jsonx.obj2(
+        "command", freebloodhand.jsonx.obj2("type", freebloodhand.jsonx.jstr("string"), "description", freebloodhand.jsonx.jstr("bash command to run")),
+        "timeout_s", freebloodhand.jsonx.obj2("type", freebloodhand.jsonx.jstr("integer"), "description", freebloodhand.jsonx.jstr("seconds before the command is killed")),
+    )
+    let params = freebloodhand.jsonx.jobject(
+        ["type", "properties", "required", "additionalProperties"],
+        [
+            freebloodhand.jsonx.jstr("object"),
+            props,
+            freebloodhand.jsonx.jlist([freebloodhand.jsonx.jstr("command")]),
+            freebloodhand.jsonx.jbool(false),
+        ],
+    )
+    freebloodhand.jsonx.jobject(
+        ["type", "name", "description", "parameters"],
+        [
+            freebloodhand.jsonx.jstr("function"),
+            freebloodhand.jsonx.jstr("bash"),
+            freebloodhand.jsonx.jstr("Run a bash command (bash -lc) in the working directory. Returns combined stdout+stderr and the exit code."),
+            params,
+        ],
+    )
+}
+
+priv fn strip_id(item: std.json.Value) -> std.json.Value {
+    let kind = freebloodhand.jsonx.field_str(item.clone(), "type") ?? ""
+    if kind == "message" || kind == "reasoning" || kind == "function_call" {
+        freebloodhand.jsonx.remove_field(item, "id")
+    } else {
+        item
+    }
+}
+
+priv fn sendable(item: std.json.Value) -> bool {
+    let kind = freebloodhand.jsonx.field_str(item.clone(), "type") ?? ""
+    if kind == "reasoning" && freebloodhand.jsonx.field_str(item, "encrypted_content") is .None {
+        false
+    } else {
+        true
+    }
+}
+
+pub fn build_body(model: str, prompt: str, items: Vec<std.json.Value>, effort: str, stream: bool) -> std.json.Value {
+    let input: Vec<std.json.Value> = []
+    for item in items {
+        if sendable(item.clone()) {
+            input.push(strip_id(item.clone()))
+        }
+    }
+    freebloodhand.jsonx.jobject(
+        ["model", "instructions", "input", "tools", "parallel_tool_calls", "reasoning", "store", "include", "stream"],
+        [
+            freebloodhand.jsonx.jstr(model),
+            freebloodhand.jsonx.jstr(prompt),
+            freebloodhand.jsonx.jlist(input),
+            freebloodhand.jsonx.jlist([bash_tool()]),
+            freebloodhand.jsonx.jbool(true),
+            freebloodhand.jsonx.obj1("effort", freebloodhand.jsonx.jstr(effort)),
+            freebloodhand.jsonx.jbool(false),
+            freebloodhand.jsonx.jlist([freebloodhand.jsonx.jstr("reasoning.encrypted_content")]),
+            freebloodhand.jsonx.jbool(stream),
+        ],
+    )
+}
+
+pub struct Digest {
+    pub items: Vec<std.json.Value>,
+    pub calls: Vec<std.json.Value>,
+    pub text: str,
+}
+
+priv fn content_text(content: std.json.Value) -> str {
+    let out = ""
+    let n = freebloodhand.jsonx.list_len(content.clone())
+    for i in 0..n {
+        if freebloodhand.jsonx.list_at(content.clone(), i) is .Some(part) {
+            if freebloodhand.jsonx.field_str(part.clone(), "text") is .Some(t) {
+                out.push(t)
+            }
+        }
+    }
+    if out.is_empty() {
+        freebloodhand.jsonx.as_str(content) ?? ""
+    } else {
+        out
+    }
+}
+
+pub fn digest(resp: std.json.Value) -> Digest {
+    let items: Vec<std.json.Value> = []
+    let calls: Vec<std.json.Value> = []
+    let text = ""
+    let output = freebloodhand.jsonx.field(resp, "output") ?? freebloodhand.jsonx.jlist([])
+    let n = freebloodhand.jsonx.list_len(output.clone())
+    for i in 0..n {
+        if freebloodhand.jsonx.list_at(output.clone(), i) is .Some(it) {
+            let kind = freebloodhand.jsonx.field_str(it.clone(), "type") ?? ""
+            if kind == "reasoning" {
+                if freebloodhand.jsonx.field_str(it.clone(), "encrypted_content") is .Some(_) {
+                    items.push(it)
+                }
+            } else if kind == "message" {
+                text.push(content_text(freebloodhand.jsonx.field(it.clone(), "content") ?? freebloodhand.jsonx.jlist([])))
+                items.push(it)
+            } else if kind == "function_call" {
+                calls.push(it.clone())
+                items.push(it)
+            } else {
+                items.push(it)
+            }
+        }
+    }
+    Digest { items, calls, text }
+}
+
+priv fn sse_events(body: str) -> Vec<str> {
+    let events: Vec<str> = []
+    let data = ""
+    for line in body.lines() {
+        if line.is_empty() {
+            if !data.is_empty() {
+                events.push(data.clone())
+                data = ""
+            }
+        } else if line.starts_with("data:") {
+            let piece = line[5..line.len()].trim()
+            if !data.is_empty() {
+                data.push("\n")
+            }
+            data.push(piece)
+        }
+    }
+    if !data.is_empty() {
+        events.push(data)
+    }
+    events
+}
+
+pub fn read_stream(body: str) -> std.json.Value fails { ModelError } {
+    let items: Vec<std.json.Value> = []
+    let final: Option<std.json.Value> = .None
+    for data in sse_events(body) {
+        if data.trim() == "[DONE]" {
+            break
+        }
+        let parsed = freebloodhand.jsonx.parse(data) ?? continue
+        let kind = freebloodhand.jsonx.field_str(parsed.clone(), "type") ?? ""
+        if kind == "response.output_item.done" {
+            if freebloodhand.jsonx.field(parsed, "item") is .Some(item) {
+                items.push(item)
+            }
+        } else if kind == "response.completed" || kind == "response.incomplete" {
+            final = .Some(parsed)
+        } else if kind == "response.failed" || kind == "error" {
+            fail ModelError { message: "stream failed", status: 200, body: data.clone() }
+        }
+    }
+    let .Some(done) = final else {
+        fail ModelError { message: "the stream ended before response.completed", status: 200, body: body.clone() }
+    }
+    let resp = freebloodhand.jsonx.field(done, "response") ?? done
+    if items.len() > 0 {
+        freebloodhand.jsonx.set_field(resp, "output", freebloodhand.jsonx.jlist(items))
+    } else {
+        resp
+    }
+}
+
+pub fn send(token: str, body: std.json.Value, session_id: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { ModelError, std.sys.IoError } {
+    let url = "${freebloodhand.auth.api_base()}/responses"
+    let headers: Vec<str> = [
+        "Authorization: Bearer $token",
+        "Accept: text/event-stream",
+        "session_id: $session_id",
+    ]
+    let reply = try {
+        freebloodhand.httpcurl.post_json(url, headers, freebloodhand.jsonx.encode(body), 300)?
+    } catch {
+        freebloodhand.httpcurl.HttpError { message } => fail ModelError { message, status: 0, body: "" },
+        std.sys.IoError { path, .. } => fail ModelError { message: "model request failed ($path)", status: 0, body: "" },
+    }
+    if reply.status < 200 || reply.status >= 300 {
+        fail ModelError { message: "HTTP ${reply.status}", status: reply.status, body: reply.body }
+    }
+    if reply.content_type.contains("event-stream") || reply.body.contains("data:") {
+        read_stream(reply.body)?
+    } else {
+        freebloodhand.jsonx.parse(reply.body) ?? fail ModelError { message: "model returned invalid JSON", status: reply.status, body: reply.body }
+    }
+}
