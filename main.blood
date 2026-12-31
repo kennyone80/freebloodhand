@@ -118,6 +118,7 @@ priv fn interactive() -> u8 needs { std.sys.Host } {
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
+    let _ = try freebloodhand.httpcurl.cleanup_leftovers()
     let args = std.os.args()
     if args.len() == 0 || arg_at(args.clone(), 0) == "-h" || arg_at(args.clone(), 0) == "--help" {
         try {
@@ -139,11 +140,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         }
     } else if arg_at(args.clone(), 0) == "logout" {
         try {
-            if freebloodhand.auth.logout()? {
-                std.sys.Stdio.write_out("Signed out; the refresh token was revoked.\n")?
-            } else {
-                std.sys.Stdio.write_out("Signed out locally, but revocation could not be confirmed.\n")?
-            }
+            std.sys.Stdio.write_out(freebloodhand.auth.logout()?)?
             0
         } catch {
             freebloodhand.auth.AuthError { message, .. } => {

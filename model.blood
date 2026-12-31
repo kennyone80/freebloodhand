@@ -195,7 +195,7 @@ pub fn read_stream(body: str) -> std.json.Value fails { ModelError } {
     }
 }
 
-pub fn send(token: str, body: std.json.Value, session_id: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { ModelError, std.sys.IoError } {
+pub fn send(token: str, body: std.json.Value, session_id: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { ModelError, std.sys.IoError } {
     let url = "${freebloodhand.auth.api_base()}/responses"
     let headers: Vec<str> = [
         "Authorization: Bearer $token",

@@ -62,15 +62,28 @@ Tests need `python3` only to run a local mock server. The product itself does no
 
 ## Where the sign-in is stored
 
-Credentials live in `~/.freebloodhand/auth.json` (mode 0600). Tokens are never printed. Set `FREEBLOODHAND_HOME` to use another folder.
+Credentials live in `~/.freebloodhand/auth.json`. The home directory is mode 0700 and `auth.json` is mode 0600. Tokens are never printed. Set `FREEBLOODHAND_HOME` to use another folder.
 
-## HTTPS choice
+Conversation files live under `~/.freebloodhand/sessions/` in 0700 directories, and each `transcript.json` is written as 0600.
+
+## HTTPS and temporary files
 
 This prototype does **not** use Blood's TLS package. Blood 0.0.22 describes that TLS code as pre-alpha and unaudited, and says not to use it in production.
 
 Instead, every HTTPS call goes through the system `curl`. `curl` uses the operating system's TLS stack (on a Mac, Apple's; on Linux, usually OpenSSL). That stack is widely used and independently maintained.
 
-Tradeoff: the program depends on `curl` being installed, and request bodies are written to a private temporary file before `curl` sends them. That is safer for a sign-in token than shipping unaudited TLS, and weaker than a fully audited in-process TLS library.
+What the code does with secrets and temp files:
+
+- The private home directory is created or tightened to mode 0700.
+- Each `curl` call creates four temp files with unpredictable names inside `~/.freebloodhand/tmp` (or `$FREEBLOODHAND_HOME/tmp`). The temp directory is mode 0700. Each temp file is mode 0600.
+- The request body is written to one 0600 file and passed to `curl` as `--data-binary @file`.
+- Request headers, including `Authorization`, are written to another 0600 file and passed to `curl` as `-H @file`. Tokens are not placed on the `curl` command line.
+- `curl` writes response headers and the response body, which can contain tokens, into the other two 0600 files.
+- Those four temp files are deleted after the call, including when `curl` fails, the status is not 2xx, or the reply cannot be read.
+- At startup, leftover files in the temp directory from a crashed run are deleted.
+- `logout` tries to revoke the refresh token, then deletes `auth.json`, the temp directory, and saved conversation copies under `sessions/`. It prints what it removed. It keeps `host_id`, which is not a token.
+
+Tradeoff: the program depends on `curl` being installed. While a call is in flight, the token exists in those 0600 files. That is safer for a sign-in token than shipping unaudited TLS, and weaker than a fully audited in-process TLS library.
 
 Local tests talk to `http://127.0.0.1` mock servers. Those calls are not HTTPS.
 
@@ -92,7 +105,7 @@ PKCE uses Blood's SHA-256 helper for a local hash. That is not a network TLS con
 blood test
 ```
 
-The tests cover token parsing, refresh against a local mock server, request building, streamed reply assembly, transcript edits, and one agent-loop turn that runs bash against a mock model.
+The tests cover token parsing, refresh against a local mock server, request building, streamed reply assembly, transcript edits, one agent-loop turn that runs bash against a mock model, temp-file permissions, temp-file deletion after success and after an error, no leftover files after a mock streaming call, and logout cleanup.
 
 ## License
 

@@ -24,7 +24,7 @@ pub struct Session {
 
 priv fn write_transcript(move s: Session) -> Session needs { std.sys.Fs } fails { std.sys.IoError } {
     let body = freebloodhand.jsonx.encode(freebloodhand.jsonx.obj1("items", freebloodhand.jsonx.jlist(s.items.clone())))
-    std.sys.write_text(s.transcript_path, "$body\n")?
+    freebloodhand.securefs.write_private(s.transcript_path, "$body\n")?
     Session { saved_text: body, ..s }
 }
 
@@ -49,11 +49,11 @@ priv fn load_if_edited(move s: Session) -> Session needs { std.sys.Fs } fails { 
 }
 
 pub fn open_session(root: str, move workdir: str, move model: str) -> Session needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, std.os.Errno } {
-    std.sys.Fs.make_dir_all(root)?
+    freebloodhand.securefs.ensure_private_dir(root)?
     let id = std.Uuid.v4()?
     let session_id = std.Uuid.text(id)
     let dir = std.path.join(root, session_id.clone())
-    std.sys.Fs.make_dir_all(dir.clone())?
+    freebloodhand.securefs.ensure_private_dir(dir.clone())?
     Session {
         dir: dir.clone(),
         transcript_path: std.path.join(dir, "transcript.json"),
@@ -108,7 +108,7 @@ priv fn call_args(call: std.json.Value) -> (str, str, u64) {
     (name, command, timeout.to_u64())
 }
 
-pub fn run_turn(move s: Session, token: str, interactive: bool) -> (Session, str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { AgentError, freebloodhand.model.ModelError, freebloodhand.auth.AuthError, std.sys.IoError, std.Malformed } {
+pub fn run_turn(move s: Session, token: str, interactive: bool) -> (Session, str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { AgentError, freebloodhand.model.ModelError, freebloodhand.auth.AuthError, std.sys.IoError, std.Malformed } {
     let s = load_if_edited(move s)?
     let prompt = freebloodhand.prompt.text(s.transcript_path.clone())
     let _reply_text = ""

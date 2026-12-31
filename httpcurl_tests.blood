@@ -1,73 +1,40 @@
 namespace freebloodhand.httpcurl
 
 test "curl talks to a local mock server" {
-    provide { std.sys.Host } {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.SystemStdio, std.sys.Random.Live } {
         let dir = std.r#test.TempDir.with_prefix("fbh-http")?
+        std.sys.Env.Test.set("FREEBLOODHAND_HOME", dir.path())
+        std.sys.Env.Test.set("PATH", "/usr/bin:/bin")
         let script = r#"{"requests":1,"replies":[{"status":200,"content_type":"application/json","body":"{\"ok\":true}"}]}"#
         let (child, port, log_path) = try {
             freebloodhand.testmock.start(dir.path(), script)?
         } catch {
-            std.sys.IoError { kind, path } => {
-                std.sys.Stdio.eprintln("start io $path")
+            e => {
                 std.r#test.TempDir.close_quiet(move dir)
-                fail std.sys.IoError { kind, path }
-            },
-            std.Malformed { at } => {
-                std.sys.Stdio.eprintln("start malformed")
-                std.r#test.TempDir.close_quiet(move dir)
-                fail std.Malformed { at }
-            },
-            std.Overflow { .. } => {
-                std.r#test.TempDir.close_quiet(move dir)
-                fail std.Overflow {}
+                fail e
             },
         }
         let url = "http://127.0.0.1:$port/ping"
         let reply = try {
             get(url, [])?
         } catch {
-            HttpError { message } => {
-                std.sys.Stdio.eprintln("curl $message")
+            e => {
                 std.sys.IoChild.abort(move child)
                 std.r#test.TempDir.close_quiet(move dir)
-                fail HttpError { message }
+                fail e
             },
-            std.sys.IoError { kind, path } => {
-                std.sys.Stdio.eprintln("curl io $path")
-                std.sys.IoChild.abort(move child)
-                std.r#test.TempDir.close_quiet(move dir)
-                fail std.sys.IoError { kind, path }
-            },
-        }
-        if reply.status != 200 || !reply.body.contains("ok") {
-            std.sys.IoChild.abort(move child)
-            std.r#test.TempDir.close_quiet(move dir)
-            assert false
         }
         try {
+            assert reply.status == 200
+            assert reply.body.contains("ok")
             let _ = std.sys.IoChild.wait(move child)?
+            let log = freebloodhand.testmock.read_log(log_path)?
+            assert log.contains("/ping")
         } catch {
-            std.sys.IoError { kind, path } => {
-                std.sys.Stdio.eprintln("wait io $path")
+            e => {
                 std.r#test.TempDir.close_quiet(move dir)
-                fail std.sys.IoError { kind, path }
+                fail e
             },
-        }
-        let log = try {
-            freebloodhand.testmock.read_log(log_path)?
-        } catch {
-            std.sys.IoError { kind, path } => {
-                std.r#test.TempDir.close_quiet(move dir)
-                fail std.sys.IoError { kind, path }
-            },
-            std.Malformed { at } => {
-                std.r#test.TempDir.close_quiet(move dir)
-                fail std.Malformed { at }
-            },
-        }
-        if !log.contains("/ping") {
-            std.r#test.TempDir.close_quiet(move dir)
-            assert false
         }
         std.r#test.TempDir.close(move dir)?
     }

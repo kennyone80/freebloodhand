@@ -1,0 +1,154 @@
+namespace freebloodhand.securefs
+
+priv fn leftover_count(home: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    list_names(std.path.join(home, "tmp"))?.len()
+}
+
+test "private directory is 0700 and temp files are 0600" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("fbh-perm")?
+        let home = std.path.join(dir.path(), "home")
+        try {
+            ensure_private_dir(home)?
+            let tmp = std.path.join(home, "tmp")
+            ensure_private_dir(tmp)?
+            let file = unique_private_file(tmp, "probe")?
+            write_private(file, "secret")?
+            assert perm_bits(home)? == 448
+            assert perm_bits(tmp)? == 448
+            assert perm_bits(file)? == 384
+            let _ = remove_if_present(file)?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        std.r#test.TempDir.close(move dir)?
+    }
+}
+
+test "curl deletes temp files after success and after an error" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.SystemStdio, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.with_prefix("fbh-clean")?
+        std.sys.Env.Test.set("FREEBLOODHAND_HOME", dir.path())
+        std.sys.Env.Test.set("PATH", "/usr/bin:/bin")
+        let script = r#"{"requests":1,"replies":[{"status":200,"content_type":"application/json","body":"{\"access_token\":\"tok-secret\"}"}]}"#
+        let started = try {
+            freebloodhand.testmock.start(dir.path(), script)?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        let (child, port, log_path) = started
+        try {
+            let reply = freebloodhand.httpcurl.get("http://127.0.0.1:$port/token", ["Authorization: Bearer tok-secret"])?
+            assert reply.body.contains("tok-secret")
+            assert leftover_count(dir.path())? == 0
+            assert perm_bits(dir.path())? == 448
+            let log = freebloodhand.testmock.read_log(log_path)?
+            assert log.contains("Bearer tok-secret")
+            let failed = try {
+                freebloodhand.httpcurl.get("http://127.0.0.1:1/nope", ["Authorization: Bearer tok-secret"])?
+                false
+            } catch {
+                freebloodhand.httpcurl.HttpError { .. } => true,
+                std.sys.IoError { .. } => true,
+            }
+            assert failed
+            assert leftover_count(dir.path())? == 0
+        } catch {
+            e => {
+                std.sys.IoChild.abort(move child)
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        try {
+            let _ = std.sys.IoChild.wait(move child)?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        std.r#test.TempDir.close(move dir)?
+    }
+}
+
+test "mock streaming call leaves no temp files" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.SystemStdio, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.with_prefix("fbh-stream")?
+        std.sys.Env.Test.set("FREEBLOODHAND_HOME", dir.path())
+        std.sys.Env.Test.set("PATH", "/usr/bin:/bin")
+        let sse = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n"
+        let script = "{\"requests\":1,\"replies\":[{\"status\":200,\"content_type\":\"text/event-stream\",\"body\":${freebloodhand.jsonx.encode(freebloodhand.jsonx.jstr(sse))}}]}"
+        let started = try {
+            freebloodhand.testmock.start(dir.path(), script)?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        let (child, port, _) = started
+        std.sys.Env.Test.set("FREEBLOODHAND_API_BASE", "http://127.0.0.1:$port")
+        try {
+            let body = freebloodhand.model.build_body("gpt-test", "prompt", [freebloodhand.model.user_item("hi")], "medium", true)
+            let resp = freebloodhand.model.send("stream-token", body, "session")?
+            let digested = freebloodhand.model.digest(resp)
+            assert digested.text == "ok"
+            assert leftover_count(dir.path())? == 0
+        } catch {
+            e => {
+                std.sys.IoChild.abort(move child)
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        try {
+            let _ = std.sys.IoChild.wait(move child)?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        std.r#test.TempDir.close(move dir)?
+    }
+}
+
+test "logout removes auth, temp leftovers, and conversation copies" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.SystemStdio, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.with_prefix("fbh-logout")?
+        std.sys.Env.Test.set("FREEBLOODHAND_HOME", dir.path())
+        std.sys.Env.Test.set("PATH", "/usr/bin:/bin")
+        std.sys.Env.Test.set("FREEBLOODHAND_AUTH_BASE", "http://127.0.0.1:1")
+        try {
+            ensure_private_dir(dir.path())?
+            let store = r#"{"active":"user-1","accounts":{"user-1":{"subject":"user-1","client_id":"issued","refresh_token":"r","access_token":"a","expires_at":1}}}"#
+            freebloodhand.auth.save_store(freebloodhand.jsonx.parse(store)?)?
+            let tmp = std.path.join(dir.path(), "tmp")
+            ensure_private_dir(tmp)?
+            write_private(std.path.join(tmp, "leftover-token"), "access_token=secret")?
+            let sessions = std.path.join(dir.path(), "sessions")
+            ensure_private_dir(sessions)?
+            let session = std.path.join(sessions, "abc")
+            ensure_private_dir(session)?
+            write_private(std.path.join(session, "transcript.json"), "{\"items\":[{\"text\":\"conversation copy\"}]}")?
+            let report = freebloodhand.auth.logout()?
+            assert report.contains("removed")
+            assert !std.sys.Fs.exists(std.path.join(dir.path(), "auth.json"))?
+            assert !std.sys.Fs.exists(tmp)?
+            assert !std.sys.Fs.exists(sessions)?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        std.r#test.TempDir.close(move dir)?
+    }
+}

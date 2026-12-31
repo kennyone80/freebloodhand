@@ -21,9 +21,10 @@ pub const REFRESH_MARGIN_S: f64 = 300.0
 pub fn home() -> str needs { std.sys.Env } {
     if std.sys.Env.var("FREEBLOODHAND_HOME") is .Some(h) {
         h
-    } else {
-        let hd = std.sys.home_dir() ?? "/tmp"
+    } else if std.sys.home_dir() is .Some(hd) {
         std.path.join(hd, ".freebloodhand")
+    } else {
+        ".freebloodhand"
     }
 }
 
@@ -50,14 +51,11 @@ priv fn host_id_path() -> str needs { std.sys.Env } {
 }
 
 priv fn ensure_home() -> () needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(home())?
+    freebloodhand.securefs.ensure_private_dir(home())?
 }
 
 priv fn write_private(path: str, text: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.write_text(path, text)?
-    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?
-    defer std.sys.Fs.close_quiet(move fd)
-    std.sys.set_file_mode(fd, 384u32)?
+    freebloodhand.securefs.write_private(path, text)?
 }
 
 pub fn load_store() -> std.json.Value needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
@@ -182,7 +180,7 @@ priv fn clear_tokens(acct: std.json.Value) -> std.json.Value {
     freebloodhand.jsonx.remove_field(out, "expires_at")
 }
 
-pub fn access_token(force_refresh: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { AuthError, std.sys.IoError, std.Malformed } {
+pub fn access_token(force_refresh: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } fails { AuthError, std.sys.IoError, std.Malformed } {
     let data = load_store()?
     let .Some(acct) = active_account(data.clone()) else {
         fail AuthError { message: "not signed in with ChatGPT; run `freebloodhand login`", need_login: true }
@@ -475,47 +473,73 @@ pub fn login(port: u16, open: bool, notify_url: bool) -> std.json.Value needs { 
     acct
 }
 
-pub fn logout() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { AuthError, std.sys.IoError, std.Malformed } {
+priv fn wipe_local() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let removed = ""
+    let auth = auth_path()
+    if freebloodhand.securefs.remove_if_present(auth)? {
+        removed.push("removed $auth\n")
+    }
+    let tmp = std.path.join(home(), "tmp")
+    if freebloodhand.securefs.remove_tree_if_present(tmp)? {
+        removed.push("removed $tmp\n")
+    }
+    let sessions = std.path.join(home(), "sessions")
+    if freebloodhand.securefs.remove_tree_if_present(sessions)? {
+        removed.push("removed $sessions\n")
+    }
+    if removed.is_empty() {
+        "No local sign-in, temp, or conversation files were present.\n"
+    } else {
+        removed
+    }
+}
+
+/// Revoke the refresh token when possible, then delete auth.json, temp files, and session copies.
+pub fn logout() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { AuthError, std.sys.IoError, std.Malformed } {
     let data = load_store()?
-    let .Some(acct) = active_account(data.clone()) else { return true }
-    if freebloodhand.jsonx.field_str(acct.clone(), "refresh_token") is .None {
-        return true
-    }
-    let refresh = freebloodhand.jsonx.field_str(acct.clone(), "refresh_token") ?? ""
-    let client_id = freebloodhand.jsonx.field_str(acct.clone(), "client_id") ?? ""
     let revoked = false
-    let well = try {
-        freebloodhand.httpcurl.get("${auth_base()}/.well-known/openid-configuration", ["Accept: application/json"])?
-    } catch {
-        freebloodhand.httpcurl.HttpError { .. } => freebloodhand.httpcurl.Reply { status: 0, body: "", content_type: "" },
-        std.sys.IoError { .. } => freebloodhand.httpcurl.Reply { status: 0, body: "", content_type: "" },
-    }
-    if well.status == 200 {
-        if (freebloodhand.jsonx.parse(well.body) ?? freebloodhand.jsonx.jnull()) is .Object { .. } {
-            let cfg = freebloodhand.jsonx.parse(well.body) ?? freebloodhand.jsonx.jobject([], [])
-            if freebloodhand.jsonx.field_str(cfg, "revocation_endpoint") is .Some(endpoint) {
-                let form = freebloodhand.urlx.encode_form(
-                    ["token", "token_type_hint", "client_id"],
-                    [refresh, "refresh_token", client_id],
-                )
-                let reply = try {
-                    freebloodhand.httpcurl.post_form(endpoint, form)?
-                } catch {
-                    freebloodhand.httpcurl.HttpError { .. } => freebloodhand.httpcurl.Reply { status: 0, body: "", content_type: "" },
-                    std.sys.IoError { .. } => freebloodhand.httpcurl.Reply { status: 0, body: "", content_type: "" },
-                }
-                if reply.status >= 200 && reply.status < 300 {
-                    revoked = true
+    let had_token = false
+    if active_account(data.clone()) is .Some(acct) {
+        if freebloodhand.jsonx.field_str(acct.clone(), "refresh_token") is .Some(refresh) {
+            had_token = true
+            let client_id = freebloodhand.jsonx.field_str(acct.clone(), "client_id") ?? ""
+            let well = try {
+                freebloodhand.httpcurl.get("${auth_base()}/.well-known/openid-configuration", ["Accept: application/json"])?
+            } catch {
+                freebloodhand.httpcurl.HttpError { .. } => freebloodhand.httpcurl.Reply { status: 0, body: "", content_type: "" },
+                std.sys.IoError { .. } => freebloodhand.httpcurl.Reply { status: 0, body: "", content_type: "" },
+            }
+            if well.status == 200 {
+                if (freebloodhand.jsonx.parse(well.body) ?? freebloodhand.jsonx.jnull()) is .Object { .. } {
+                    let cfg = freebloodhand.jsonx.parse(well.body) ?? freebloodhand.jsonx.jobject([], [])
+                    if freebloodhand.jsonx.field_str(cfg, "revocation_endpoint") is .Some(endpoint) {
+                        let form = freebloodhand.urlx.encode_form(
+                            ["token", "token_type_hint", "client_id"],
+                            [refresh, "refresh_token", client_id],
+                        )
+                        let reply = try {
+                            freebloodhand.httpcurl.post_form(endpoint, form)?
+                        } catch {
+                            freebloodhand.httpcurl.HttpError { .. } => freebloodhand.httpcurl.Reply { status: 0, body: "", content_type: "" },
+                            std.sys.IoError { .. } => freebloodhand.httpcurl.Reply { status: 0, body: "", content_type: "" },
+                        }
+                        if reply.status >= 200 && reply.status < 300 {
+                            revoked = true
+                        }
+                    }
                 }
             }
         }
     }
-    let sub = freebloodhand.jsonx.field_str(data.clone(), "active") ?? ""
-    let accounts = freebloodhand.jsonx.field(data.clone(), "accounts") ?? freebloodhand.jsonx.jobject([], [])
-    let accounts = freebloodhand.jsonx.set_field(accounts, sub, clear_tokens(acct))
-    let data = freebloodhand.jsonx.set_field(data, "accounts", accounts)
-    save_store(data)?
-    revoked
+    let cleaned = wipe_local()?
+    let head = if !had_token {
+        "Not signed in.\n"
+    } else if revoked {
+        "Signed out; the refresh token was revoked.\n"
+    } else {
+        "Signed out locally, but revocation could not be confirmed.\n"
+    }
+    "$head$cleaned"
 }
 
 pub fn status_text() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
