@@ -10,3 +10,4 @@
 /install.sh
 bench/.cache/
 bench/.work/
+bench/__pycache__/
