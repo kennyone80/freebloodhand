@@ -8,3 +8,5 @@
 *.obj
 /freebloodhand
 /install.sh
+bench/.cache/
+bench/.work/
