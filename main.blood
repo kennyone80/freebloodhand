@@ -72,7 +72,6 @@ priv fn run_one(task: str, interactive: bool) -> u8 needs { std.sys.Host } {
 priv fn interactive() -> u8 needs { std.sys.Host } {
     try {
         std.sys.Stdio.write_out("freebloodhand. Type a task, or /quit.\n")?
-        let token = freebloodhand.auth.access_token(false)?
         let cwd = std.sys.Env.var("PWD") ?? "."
         let model = std.sys.Env.var("FREEBLOODHAND_MODEL") ?? "gpt-6.1-sol"
         let s = freebloodhand.agent.open_session(sessions_root(), cwd, model)?
@@ -84,8 +83,9 @@ priv fn interactive() -> u8 needs { std.sys.Host } {
             let line = (buf.to_str() ?? "").trim()
             if line.is_empty() { continue(s) }
             if line == "/quit" || line == "/exit" { break 0 }
+            let token = freebloodhand.auth.access_token(false)?
             let s = freebloodhand.agent.start_task(move s, line)?
-            let (s, _, summary) = freebloodhand.agent.run_turn(move s, token.clone(), true)?
+            let (s, _, summary) = freebloodhand.agent.run_turn(move s, token, true)?
             std.sys.Stdio.write_out("$summary\n")?
             continue(s)
         }
@@ -117,10 +117,8 @@ priv fn interactive() -> u8 needs { std.sys.Host } {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Host } {
-    let _ = try freebloodhand.httpcurl.cleanup_leftovers()
-    let args = std.os.args()
-    if args.len() == 0 || arg_at(args.clone(), 0) == "-h" || arg_at(args.clone(), 0) == "--help" {
+pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Host } {
+    if arg_at(args.clone(), 0) == "-h" || arg_at(args.clone(), 0) == "--help" {
         try {
             std.sys.Stdio.write_out(usage())?
             0
@@ -193,4 +191,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
     } else {
         interactive()
     }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let _ = try freebloodhand.httpcurl.cleanup_leftovers()
+    dispatch(std.os.args())
 }

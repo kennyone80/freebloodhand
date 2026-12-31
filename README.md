@@ -42,7 +42,7 @@ blood build
 ./freebloodhand
 ```
 
-In the interactive prompt, type a task and press Enter. Type `/quit` to leave.
+`./freebloodhand` with no arguments opens the interactive prompt. Type a task and press Enter. Type `/quit` to leave. `./freebloodhand -h` prints help.
 
 You need `curl` and `bash` on the machine. macOS already includes both.
 
