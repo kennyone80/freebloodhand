@@ -1,0 +1,162 @@
+namespace freebloodhand.agent
+
+pub struct AgentError {
+    pub message: str,
+}
+
+impl std.Show for AgentError {
+    fn show(x: Self, mut s: str) {
+        s.push(x.message)
+    }
+}
+
+pub struct Session {
+    pub dir: str,
+    pub transcript_path: str,
+    pub items: Vec<std.json.Value>,
+    pub saved_text: str,
+    pub turn: u64,
+    pub model: str,
+    pub effort: str,
+    pub workdir: str,
+    pub session_id: str,
+}
+
+priv fn write_transcript(move s: Session) -> Session needs { std.sys.Fs } fails { std.sys.IoError } {
+    let body = freebloodhand.jsonx.encode(freebloodhand.jsonx.obj1("items", freebloodhand.jsonx.jlist(s.items.clone())))
+    freebloodhand.securefs.write_private(s.transcript_path, "$body\n")?
+    Session { saved_text: body, ..s }
+}
+
+priv fn load_if_edited(move s: Session) -> Session needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists(s.transcript_path)? {
+        return s
+    }
+    let raw = std.sys.Fs.read_text(s.transcript_path)?
+    if raw.trim() == s.saved_text.trim() {
+        return s
+    }
+    let parsed = freebloodhand.jsonx.parse(raw) ?? return s
+    let list = freebloodhand.jsonx.field(parsed, "items") ?? return s
+    let items: Vec<std.json.Value> = []
+    let n = freebloodhand.jsonx.list_len(list.clone())
+    for i in 0..n {
+        if freebloodhand.jsonx.list_at(list.clone(), i) is .Some(it) {
+            items.push(it)
+        }
+    }
+    Session { items, saved_text: raw, ..s }
+}
+
+pub fn open_session(root: str, move workdir: str, move model: str) -> Session needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, std.os.Errno } {
+    freebloodhand.securefs.ensure_private_dir(root)?
+    let id = std.Uuid.v4()?
+    let session_id = std.Uuid.text(id)
+    let dir = std.path.join(root, session_id.clone())
+    freebloodhand.securefs.ensure_private_dir(dir.clone())?
+    Session {
+        dir: dir.clone(),
+        transcript_path: std.path.join(dir, "transcript.json"),
+        items: [],
+        saved_text: "",
+        turn: 0,
+        model,
+        effort: "medium",
+        workdir,
+        session_id,
+    }
+}
+
+priv fn run_bash(command: str, timeout_s: u64, workdir: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    if command.trim().is_empty() {
+        return "bash: command is empty; nothing was run"
+    }
+    if timeout_s < 1 || timeout_s > 86400 {
+        return "bash: timeout_s must be between 1 and 86400 seconds; the command was not run"
+    }
+    let cmd = std.sys.command("bash")
+    std.sys.arg(mut cmd, "-lc")
+    std.sys.arg(mut cmd, command.clone())
+    std.sys.in_dir(mut cmd, workdir)
+    std.sys.timeout(mut cmd, timeout_s * 1_000_000_000)
+    let output = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { path, .. } => return "bash: the tool call failed ($path)",
+    }
+    let text = output.stdout.clone()
+    text.push(output.stderr)
+    let code = match output.status {
+        .Code { code } => code.to_u64(),
+        .Signal { number } => 128 + number.to_u64(),
+        .Unknown => 1,
+    }
+    if output.timed_out {
+        text.push("\n[killed after $timeout_s s timeout]")
+    } else {
+        text.push("\n[exit $code]")
+    }
+    text
+}
+
+priv fn call_args(call: std.json.Value) -> (str, str, u64) {
+    let name = freebloodhand.jsonx.field_str(call.clone(), "name") ?? ""
+    let raw = freebloodhand.jsonx.field_str(call, "arguments") ?? "{}"
+    let parsed = freebloodhand.jsonx.parse(raw) ?? freebloodhand.jsonx.jobject([], [])
+    let command = freebloodhand.jsonx.field_str(parsed.clone(), "command") ?? ""
+    let timeout = freebloodhand.jsonx.field_f64(parsed, "timeout_s") ?? 120.0
+    (name, command, timeout.to_u64())
+}
+
+pub fn run_turn(move s: Session, token: str, interactive: bool) -> (Session, str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { AgentError, freebloodhand.model.ModelError, freebloodhand.auth.AuthError, std.sys.IoError, std.Malformed } {
+    let s = load_if_edited(move s)?
+    let prompt = freebloodhand.prompt.text(s.transcript_path.clone())
+    let _reply_text = ""
+    loop (s: Session = s, steps: u64 = 0) {
+        if steps > 40 {
+            break (s, "error", "stopped after 40 model calls")
+        }
+        let s = load_if_edited(s)?
+        let body = freebloodhand.model.build_body(s.model.clone(), prompt.clone(), s.items.clone(), s.effort.clone(), true)
+        let resp = freebloodhand.model.send(token.clone(), body, s.session_id.clone())?
+        let digested = freebloodhand.model.digest(resp)
+        let s = Session { items: {
+            let items = s.items.clone()
+            for it in digested.items {
+                items.push(it.clone())
+            }
+            items
+        }, turn: s.turn + 1, ..s }
+        if digested.calls.len() == 0 {
+            let s = write_transcript(s)?
+            let status = if interactive { "replied" } else { "done" }
+            break (s, status, digested.text)
+        }
+        for call in digested.calls {
+            let (name, command, timeout_s) = call_args(call.clone())
+            let call_id = freebloodhand.jsonx.field_str(call, "call_id") ?? ""
+            let result = if name == "bash" {
+                std.sys.Stdio.eprintln("bash: $command")
+                run_bash(command, timeout_s, s.workdir.clone())
+            } else {
+                "unknown tool $name"
+            }
+            let items = s.items.clone()
+            items.push(freebloodhand.model.tool_result(call_id, result))
+            s = Session { items, ..s }
+            s = load_if_edited(s)?
+        }
+        let note = "[harness] turn ${s.turn}: ${s.items.len()} items in context"
+        let items = s.items.clone()
+        items.push(freebloodhand.model.note_item(note))
+        let s = write_transcript(Session { items, ..s })?
+        _reply_text = digested.text
+        continue(s, steps + 1)
+    }
+}
+
+pub fn start_task(move s: Session, task: str) -> Session needs { std.sys.Fs } fails { std.sys.IoError } {
+    let items = s.items.clone()
+    items.push(freebloodhand.model.user_item(task))
+    write_transcript(Session { items, ..s })?
+}

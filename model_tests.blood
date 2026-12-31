@@ -1,0 +1,23 @@
+namespace freebloodhand.model
+
+test "request body uses responses fields and strips ids" {
+    let item = freebloodhand.jsonx.set_field(user_item("hello"), "id", freebloodhand.jsonx.jstr("msg_1"))
+    let body = build_body("gpt-6.1-sol", "prompt", [item], "medium", true)
+    assert freebloodhand.jsonx.field_str(body.clone(), "model") == .Some("gpt-6.1-sol")
+    assert freebloodhand.jsonx.field_bool(body.clone(), "stream") == .Some(true)
+    assert freebloodhand.jsonx.field_bool(body.clone(), "store") == .Some(false)
+    let input = freebloodhand.jsonx.field(body.clone(), "input") ?? freebloodhand.jsonx.jlist([])
+    let first = freebloodhand.jsonx.list_at(input, 0) ?? freebloodhand.jsonx.jnull()
+    assert freebloodhand.jsonx.field_str(first, "id") is .None
+    let tools = freebloodhand.jsonx.field(body, "tools") ?? freebloodhand.jsonx.jlist([])
+    let tool = freebloodhand.jsonx.list_at(tools, 0) ?? freebloodhand.jsonx.jnull()
+    assert freebloodhand.jsonx.field_str(tool, "name") == .Some("bash")
+}
+
+test "sse stream assembles output items" {
+    let sse = "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n"
+    let resp = read_stream(sse)?
+    let d = digest(resp)
+    assert d.text == "hi"
+    assert d.calls.len() == 0
+}

@@ -1,0 +1,110 @@
+namespace freebloodhand.urlx
+
+priv fn hex(n: u8) -> str {
+    let digits = "0123456789ABCDEF"
+    let hi = (n >> 4) & 15
+    let lo = n & 15
+    let out = std.bytes.Bytes.new()
+    out.push_byte(digits.byte(hi.to_u64()))
+    out.push_byte(digits.byte(lo.to_u64()))
+    out.to_str() ?? ""
+}
+
+priv fn unreserved(c: u8) -> bool {
+    (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~'
+}
+
+pub fn encode(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if unreserved(c) {
+            let b = std.bytes.Bytes.new()
+            b.push_byte(c)
+            out.push(b.to_str() ?? "")
+        } else {
+            out.push("%")
+            out.push(hex(c))
+        }
+    }
+    out
+}
+
+pub fn encode_form(keys: Vec<str>, values: Vec<str>) -> str {
+    let out = ""
+    let n = if keys.len() < values.len() { keys.len() } else { values.len() }
+    for i in 0..n {
+        if i > 0 {
+            out.push("&")
+        }
+        out.push(encode(keys[i]))
+        out.push("=")
+        out.push(encode(values[i]))
+    }
+    out
+}
+
+priv fn from_hex(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' {
+        .Some(c - '0')
+    } else if c >= 'A' && c <= 'F' {
+        .Some(c - 'A' + 10)
+    } else if c >= 'a' && c <= 'f' {
+        .Some(c - 'a' + 10)
+    } else {
+        .None
+    }
+}
+
+pub fn decode(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let c = s.byte(i)
+        if c == '+' {
+            out.push_byte(' ')
+            i += 1
+        } else if c == '%' && i + 2 < n {
+            let hi = from_hex(s.byte(i + 1))
+            let lo = from_hex(s.byte(i + 2))
+            if hi is .Some(h) && lo is .Some(l) {
+                out.push_byte((h << 4) | l)
+                i += 3
+            } else {
+                out.push_byte(c)
+                i += 1
+            }
+        } else {
+            out.push_byte(c)
+            i += 1
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn query_map(query: str) -> Map<str, str> {
+    let m = Map.new()
+    if query.is_empty() {
+        return m
+    }
+    for pair in query.split("&") {
+        if pair.is_empty() {
+            continue
+        }
+        let parts = pair.split("=")
+        let key = decode(parts[0])
+        let value = if parts.len() > 1 { decode(parts[1]) } else { "" }
+        m.insert(key, value)
+    }
+    m
+}
+
+pub fn path_and_query(target: str) -> (str, str) {
+    try {
+        let i = target.find("?")?
+        (target[0..i].clone(), target[i + 1..target.len()].clone())
+    } catch {
+        NotFound { .. } => (target.clone(), ""),
+    }
+}

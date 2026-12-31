@@ -1,0 +1,43 @@
+namespace freebloodhand
+
+test "no arguments opens the interactive prompt" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Stdio.Capture, std.sys.Random.Live, std.sys.Unix.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Tty.Live, std.sys.TlsRoots.Live } {
+        let dir = std.r#test.TempDir.with_prefix("fbh-cli")?
+        std.sys.Env.Test.set("FREEBLOODHAND_HOME", dir.path())
+        std.sys.Stdio.Capture.feed_text("/quit\n")
+        let args: Vec<str> = []
+        let code = dispatch(args)
+        let out = try {
+            std.sys.Stdio.Capture.stdout_text()?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        if code != 0 || !out.contains("> ") || out.contains("Commands:") || out.contains("Sign in with a ChatGPT subscription") {
+            std.r#test.TempDir.close_quiet(move dir)
+            assert false
+        }
+        std.r#test.TempDir.close(move dir)?
+    }
+}
+
+test "-h and --help print help" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Stdio.Capture, std.sys.Random.Live, std.sys.Unix.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Tty.Live, std.sys.TlsRoots.Live } {
+        let args_h: Vec<str> = ["-h"]
+        let code_h = dispatch(args_h)
+        let out_h = std.sys.Stdio.Capture.stdout_text()?
+        assert code_h == 0
+        assert out_h.contains("Commands:")
+        assert out_h.contains("(no args)")
+    }
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Stdio.Capture, std.sys.Random.Live, std.sys.Unix.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Tty.Live, std.sys.TlsRoots.Live } {
+        let args_help: Vec<str> = ["--help"]
+        let code_help = dispatch(args_help)
+        let out_help = std.sys.Stdio.Capture.stdout_text()?
+        assert code_help == 0
+        assert out_help.contains("Commands:")
+        assert !out_help.contains("> ")
+    }
+}

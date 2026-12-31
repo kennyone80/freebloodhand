@@ -1,0 +1,92 @@
+namespace freebloodhand.agent
+
+test "agent loop runs bash then finishes against a mock model" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.SystemStdio, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.with_prefix("fbh-agent")?
+        std.sys.Env.Test.set("FREEBLOODHAND_HOME", dir.path())
+        std.sys.Env.Test.set("PATH", "/usr/bin:/bin")
+        std.sys.Env.Test.set("TMPDIR", dir.path())
+        let sse1 = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"bash\",\"arguments\":\"{\\\"command\\\":\\\"echo hello-from-bash\\\"}\"}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n"
+        let sse2 = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"done\"}]}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n"
+        let script = "{\"requests\":2,\"replies\":[{\"status\":200,\"content_type\":\"text/event-stream\",\"body\":${freebloodhand.jsonx.encode(freebloodhand.jsonx.jstr(sse1))}},{\"status\":200,\"content_type\":\"text/event-stream\",\"body\":${freebloodhand.jsonx.encode(freebloodhand.jsonx.jstr(sse2))}}]}"
+        let started = try {
+            freebloodhand.testmock.start(dir.path(), script)?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        let (child, port, log_path) = started
+        std.sys.Env.Test.set("FREEBLOODHAND_API_BASE", "http://127.0.0.1:$port")
+        let outcome = try {
+            let s = open_session(std.path.join(dir.path(), "sessions"), dir.path(), "gpt-test")?
+            let s = start_task(move s, "say hello")?
+            run_turn(move s, "test-token", false)?
+        } catch {
+            e => {
+                std.sys.IoChild.abort(move child)
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        let (s, status, summary) = outcome
+        try {
+            assert status == "done"
+            assert summary == "done"
+            let transcript = std.sys.Fs.read_text(s.transcript_path)?
+            assert transcript.contains("hello-from-bash")
+            let log = freebloodhand.testmock.read_log(log_path)?
+            assert log.contains("/responses")
+            assert log.contains("Bearer test-token")
+        } catch {
+            e => {
+                std.sys.IoChild.abort(move child)
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        try {
+            let _ = std.sys.IoChild.wait(move child)?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        std.r#test.TempDir.close(move dir)?
+    }
+}
+
+test "edited transcript is adopted before the next model call" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("fbh-edit")?
+        let path = std.path.join(dir.path(), "transcript.json")
+        try {
+            std.sys.write_text(path, "{\"items\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"kept\"}]}]}\n")?
+            let s = Session {
+                dir: dir.path(),
+                transcript_path: path,
+                items: [freebloodhand.model.user_item("old")],
+                saved_text: "{\"items\":[]}",
+                turn: 0,
+                model: "gpt-test",
+                effort: "medium",
+                workdir: dir.path(),
+                session_id: "s",
+            }
+            let s = load_if_edited(move s)?
+            assert s.items.len() == 1
+            let first = s.items[0].clone()
+            let content = freebloodhand.jsonx.field(first, "content") ?? freebloodhand.jsonx.jlist([])
+            let part = freebloodhand.jsonx.list_at(content, 0) ?? freebloodhand.jsonx.jnull()
+            assert freebloodhand.jsonx.field_str(part, "text") == .Some("kept")
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        std.r#test.TempDir.close(move dir)?
+    }
+}

@@ -1,0 +1,54 @@
+namespace freebloodhand.testmock
+
+priv fn wait_for_file(path: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let tries: u64 = 0
+    while tries < 200 {
+        if std.sys.Fs.exists(path)? {
+            let text = std.sys.Fs.read_text(path)?
+            if !text.trim().is_empty() {
+                return text.trim()
+            }
+        }
+        std.time.sleep(std.time.millis(20))
+        tries += 1
+    }
+    fail std.sys.io(std.sys.IoKind.TimedOut, path)
+}
+
+/// Start the Python mock server. `script_json` is written next to the port file.
+pub fn start(dir: str, script_json: str) -> (std.sys.IoChild, u16, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let script_path = std.path.join(dir, "mock-script.json")
+    let port_path = std.path.join(dir, "mock-port.txt")
+    let log_path = std.path.join(dir, "mock-log.jsonl")
+    std.sys.write_text(script_path, script_json)?
+    if std.sys.Fs.exists(port_path)? {
+        std.sys.Fs.remove(port_path)?
+    }
+    if std.sys.Fs.exists(log_path)? {
+        std.sys.Fs.remove(log_path)?
+    }
+    let cmd = std.sys.command("python3")
+    std.sys.arg(mut cmd, "testsupport/mock_server.py")
+    std.sys.arg(mut cmd, port_path.clone())
+    std.sys.arg(mut cmd, script_path)
+    std.sys.arg(mut cmd, log_path.clone())
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        own_group: true,
+        reset_sigpipe: true,
+    })?
+    errdefer std.sys.IoChild.abort(move child)
+    let port_text = wait_for_file(port_path)?
+    let port = (std.num.parse_u64(port_text)?).to_u16()
+    (move child, port, log_path)
+}
+
+pub fn read_log(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if std.sys.Fs.exists(path)? {
+        std.sys.Fs.read_text(path)?
+    } else {
+        ""
+    }
+}

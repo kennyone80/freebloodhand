@@ -1,0 +1,41 @@
+namespace freebloodhand.httpcurl
+
+test "curl talks to a local mock server" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.SystemStdio, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.with_prefix("fbh-http")?
+        std.sys.Env.Test.set("FREEBLOODHAND_HOME", dir.path())
+        std.sys.Env.Test.set("PATH", "/usr/bin:/bin")
+        let script = r#"{"requests":1,"replies":[{"status":200,"content_type":"application/json","body":"{\"ok\":true}"}]}"#
+        let (child, port, log_path) = try {
+            freebloodhand.testmock.start(dir.path(), script)?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        let url = "http://127.0.0.1:$port/ping"
+        let reply = try {
+            get(url, [])?
+        } catch {
+            e => {
+                std.sys.IoChild.abort(move child)
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        try {
+            assert reply.status == 200
+            assert reply.body.contains("ok")
+            let _ = std.sys.IoChild.wait(move child)?
+            let log = freebloodhand.testmock.read_log(log_path)?
+            assert log.contains("/ping")
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        std.r#test.TempDir.close(move dir)?
+    }
+}

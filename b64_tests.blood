@@ -1,0 +1,15 @@
+namespace freebloodhand.b64
+
+test "url encode has no padding" {
+    let data: [u8] = [1u8, 2u8, 3u8]
+    assert encode_url(data) == "AQID"
+}
+
+test "jwt payload round trip" {
+    // {"sub":"user-1","email":"a@b.c"}
+    let token = "aaa.eyJzdWIiOiJ1c2VyLTEiLCJlbWFpbCI6ImFAYi5jIn0.sig"
+    let raw = jwt_payload_bytes(token)?
+    let text = std.text.from_utf8(raw)?
+    assert text.contains("user-1")
+    assert text.contains("a@b.c")
+}
