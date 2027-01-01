@@ -1,5 +1,10 @@
 # freebloodhand
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-wordmark-dark.svg">
+  <img alt="freebloodhand" src="docs/assets/logo-wordmark.svg" width="360">
+</picture>
+
 This is an **unofficial** Blood prototype of the command-line core of [FreeHand](https://github.com/microsoft/FreeHand). It is not a Microsoft product, and it is not the full FreeHand app.
 
 FreeHand is an agent: you sign in with a ChatGPT subscription, type a task, and the model can run bash commands on your computer and edit its own conversation file.

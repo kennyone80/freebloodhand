@@ -35,7 +35,7 @@ pub fn about(model: str, effort: str, plan: str) -> str {
 /// One banner row, already coloured. `drawn` is false when the terminal is too narrow for the mark.
 pub fn banner_row(i: u64, model: str, effort: str, plan: str, where: str) -> str {
     let beside = if i == 1 {
-        "${DIM}v$VERSION$RESET"
+        "$BOLD$NAME$RESET  ${DIM}v$VERSION$RESET"
     } else if i == 2 {
         let tag = freebloodhand.brand.tagline()
         if tag.is_empty() { "" } else { "$ITALIC_DIM$tag$RESET" }

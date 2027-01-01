@@ -1,19 +1,29 @@
 namespace freebloodhand.brand
 
-priv fn mentions_foreign_brand(text: str) -> bool {
+priv fn mentions_freehand_brand(text: str) -> bool {
     text.contains("Give the model a freehand!") || text.contains("⢰") || text.contains("⣠⠴")
 }
 
-test "only the brand module holds the logo and the tagline" {
+priv fn mentions_new_mark(text: str) -> bool {
+    text.contains("\u{28F0}") || text.contains("\u{25CF}") || text.contains("38;5;254") || text.contains("38;5;203")
+}
+
+test "the new mark comes only from brand.blood, and FreeHand's logo is gone" {
     provide { std.sys.SystemFs } {
-        assert !mentions_foreign_brand(std.sys.Fs.read_text("src/cli/look.blood")?)
-        assert !mentions_foreign_brand(std.sys.Fs.read_text("src/cli/tui.blood")?)
-        assert !mentions_foreign_brand(std.sys.Fs.read_text("src/cli/cli.blood")?)
-        assert !mentions_foreign_brand(std.sys.Fs.read_text("src/agent/agent.blood")?)
-        let brand = std.sys.Fs.read_text("src/tui/brand.blood")?
-        assert brand.contains("mark_row")
-        assert brand.contains("tagline")
+        assert !mentions_freehand_brand(std.sys.Fs.read_text("src/cli/look.blood")?)
+        assert !mentions_freehand_brand(std.sys.Fs.read_text("src/cli/tui.blood")?)
+        assert !mentions_freehand_brand(std.sys.Fs.read_text("src/cli/cli.blood")?)
+        assert !mentions_freehand_brand(std.sys.Fs.read_text("src/agent/agent.blood")?)
+        assert !mentions_freehand_brand(std.sys.Fs.read_text("src/tui/brand.blood")?)
+        assert !mentions_new_mark(std.sys.Fs.read_text("src/cli/look.blood")?)
+        assert !mentions_new_mark(std.sys.Fs.read_text("src/cli/tui.blood")?)
+        assert mentions_new_mark(std.sys.Fs.read_text("src/tui/brand.blood")?)
         assert tagline() == ""
-        assert mark_row(1).contains("freebloodhand")
+        assert rows() == 6
+        assert width() == 12
+        assert mark_row(0).contains("\u{25CF}")
+        assert mark_row(0).contains("38;5;203")
+        assert mark_row(5).contains("\u{2812}")
+        assert mark_row(5).contains("38;5;254")
     }
 }

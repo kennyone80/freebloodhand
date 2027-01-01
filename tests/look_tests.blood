@@ -1,15 +1,17 @@
 namespace freebloodhand.look
 
-test "banner keeps the temporary mark, an empty tagline, and the model line" {
+test "banner keeps the logo, an empty tagline, and the model line" {
     let row1 = banner_row(1, "gpt-6.1-sol", "high", "ChatGPT plan", "~/work")
     let row2 = banner_row(2, "gpt-6.1-sol", "high", "ChatGPT plan", "~/work")
     let row4 = banner_row(4, "gpt-6.1-sol", "high", "ChatGPT plan", "~/work")
+    let row5 = banner_row(5, "gpt-6.1-sol", "high", "ChatGPT plan", "~/work")
+    assert row1.starts_with("  ")
     assert row1.contains("freebloodhand")
     assert row1.contains("v0.1.0")
     assert !row2.contains("Give the model a freehand!")
     assert freebloodhand.brand.tagline() == ""
-    assert freebloodhand.brand.mark_row(1).contains("freebloodhand")
     assert row4.contains("gpt-6.1-sol · high · ChatGPT plan")
+    assert row5.contains("~/work")
     assert short_path("/Users/kenny/Dev", "/Users/kenny") == "~/Dev"
 }
 
