@@ -1,40 +1,22 @@
 namespace freebloodhand.look
 
-/// FreeHand v0.1.3 dark palette, from style.py.
-pub const DIM: str = "\u{1b}[38;2;156;156;161m"
-pub const RULE: str = "\u{1b}[38;2;85;85;92m"
-pub const ACCENT: str = "\u{1b}[1;38;2;164;139;255m"
-pub const TEXT: str = "\u{1b}[38;2;245;245;242m"
-pub const BOLD: str = "\u{1b}[1m"
-pub const ITALIC_DIM: str = "\u{1b}[3;38;2;156;156;161m"
-pub const SHELL: str = "\u{1b}[38;2;255;77;141m"
-pub const WARN: str = "\u{1b}[38;2;242;184;75m"
+/// FreeHand v0.1.3 dark palette. Hex values are from style.py. The ANSI sequences
+/// are the ones FreeHand's prompt_toolkit output writes for those roles:
+/// rule #55555C -> 38;5;240, dim #9C9CA1 -> 38;5;247, accent #A48BFF -> 38;5;141.
+pub const DIM: str = "\u{1b}[0;38;5;247m"
+pub const RULE: str = "\u{1b}[0;38;5;240m"
+pub const ACCENT: str = "\u{1b}[0;38;5;141;1m"
+pub const TEXT: str = "\u{1b}[0;38;5;255m"
+pub const BOLD: str = "\u{1b}[0;1m"
+pub const ITALIC_DIM: str = "\u{1b}[0;38;5;247;3m"
+pub const SHELL: str = "\u{1b}[0;38;5;204m"
+pub const WARN: str = "\u{1b}[0;38;5;214m"
 pub const RESET: str = "\u{1b}[0m"
 
 pub const NAME: str = "freebloodhand"
 pub const VERSION: str = "0.1.0"
-pub const SLOGAN: str = "Give the model a freehand!"
 pub const PLACEHOLDER: str = "Ask anything · / commands · @ files"
 pub const HINT: str = "? for shortcuts"
-
-/// The script f from FreeHand brand.py, coloured along the sunset spectrum.
-pub fn mark_row(i: u64) -> str {
-    if i == 0 {
-        "   \u{1b}[38;2;255;76;128m⢰\u{1b}[38;2;255;75;101m⠋\u{1b}[38;2;255;74;74m⢳\u{1b}[0m"
-    } else if i == 1 {
-        "   \u{1b}[38;2;246;74;154m⢸\u{1b}[0m \u{1b}[38;2;255;112;55m⡼\u{1b}[0m"
-    } else if i == 2 {
-        "   \u{1b}[38;2;229;67;181m⣼\u{1b}[38;2;255;138;42m⠞⠁\u{1b}[0m"
-    } else if i == 3 {
-        "\u{1b}[38;2;255;184;45m⣠\u{1b}[38;2;255;173;44m⠴\u{1b}[38;2;255;161;44m⠚\u{1b}[38;2;48;150;250m⣇\u{1b}[38;2;48;150;250m⣠\u{1b}[38;2;44;165;248m⠤\u{1b}[38;2;39;180;245m⠖\u{1b}[38;2;34;195;243m⠒⠂\u{1b}[0m"
-    } else if i == 4 {
-        " \u{1b}[38;2;71;111;255m⡴\u{1b}[38;2;53;135;253m⢋⡇\u{1b}[0m"
-    } else if i == 5 {
-        " \u{1b}[38;2;96;94;255m⢧\u{1b}[38;2;140;74;246m⡼\u{1b}[0m"
-    } else {
-        "         "
-    }
-}
 
 pub fn short_path(path: str, home: str) -> str {
     if path == home {
@@ -53,9 +35,10 @@ pub fn about(model: str, effort: str, plan: str) -> str {
 /// One banner row, already coloured. `drawn` is false when the terminal is too narrow for the mark.
 pub fn banner_row(i: u64, model: str, effort: str, plan: str, where: str) -> str {
     let beside = if i == 1 {
-        "$BOLD$NAME$RESET  ${DIM}v$VERSION$RESET"
+        "${DIM}v$VERSION$RESET"
     } else if i == 2 {
-        "$ITALIC_DIM$SLOGAN$RESET"
+        let tag = freebloodhand.brand.tagline()
+        if tag.is_empty() { "" } else { "$ITALIC_DIM$tag$RESET" }
     } else if i == 4 {
         "$DIM${about(model, effort, plan)}$RESET"
     } else if i == 5 {
@@ -63,29 +46,16 @@ pub fn banner_row(i: u64, model: str, effort: str, plan: str, where: str) -> str
     } else {
         ""
     }
-    let mark = mark_row(i)
-    let pad = 9 - mark_width(i)
-    let gap = ""
-    for _ in 0..pad {
-        gap.push(" ")
-    }
+    let mark = freebloodhand.brand.mark_row(i)
     if beside.is_empty() {
         "  $mark"
     } else {
-        "  $mark$gap   $beside"
+        "  $mark   $beside"
     }
 }
 
-priv fn mark_width(i: u64) -> u64 {
-    if i == 0 || i == 1 || i == 2 { 6 }
-    else if i == 3 { 9 }
-    else if i == 4 { 4 }
-    else if i == 5 { 3 }
-    else { 9 }
-}
-
 pub fn banner_rows() -> u64 {
-    6
+    freebloodhand.brand.rows()
 }
 
 pub fn rule(cols: u64) -> str {

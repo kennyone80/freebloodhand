@@ -1,0 +1,19 @@
+namespace freebloodhand.brand
+
+priv fn mentions_foreign_brand(text: str) -> bool {
+    text.contains("Give the model a freehand!") || text.contains("⢰") || text.contains("⣠⠴")
+}
+
+test "only the brand module holds the logo and the tagline" {
+    provide { std.sys.SystemFs } {
+        assert !mentions_foreign_brand(std.sys.Fs.read_text("src/cli/look.blood")?)
+        assert !mentions_foreign_brand(std.sys.Fs.read_text("src/cli/tui.blood")?)
+        assert !mentions_foreign_brand(std.sys.Fs.read_text("src/cli/cli.blood")?)
+        assert !mentions_foreign_brand(std.sys.Fs.read_text("src/agent/agent.blood")?)
+        let brand = std.sys.Fs.read_text("src/tui/brand.blood")?
+        assert brand.contains("mark_row")
+        assert brand.contains("tagline")
+        assert tagline() == ""
+        assert mark_row(1).contains("freebloodhand")
+    }
+}

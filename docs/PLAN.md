@@ -16,7 +16,7 @@ blood test
 blood build
 ./freebloodhand
 ```
-L’écran doit montrer le logo, `Give the model a freehand!`, le modèle, deux traits fins, `› Ask anything · / commands · @ files`, et `? for shortcuts`. `blood test` vérifie ces textes.
+L’écran doit montrer le signe temporaire `freebloodhand`, le modèle, deux traits fins, `› Ask anything · / commands · @ files`, et `? for shortcuts`. Le logo et la phrase d’accueil se changent seulement dans `src/tui/brand.blood`. `blood test` vérifie ces textes.
 
 ## Étape 2 — Toutes les commandes `/`
 

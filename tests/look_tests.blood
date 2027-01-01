@@ -1,15 +1,26 @@
 namespace freebloodhand.look
 
-test "banner keeps the FreeHand mark, tagline, and model line" {
+test "banner keeps the temporary mark, an empty tagline, and the model line" {
     let row1 = banner_row(1, "gpt-6.1-sol", "high", "ChatGPT plan", "~/work")
     let row2 = banner_row(2, "gpt-6.1-sol", "high", "ChatGPT plan", "~/work")
     let row4 = banner_row(4, "gpt-6.1-sol", "high", "ChatGPT plan", "~/work")
     assert row1.contains("freebloodhand")
     assert row1.contains("v0.1.0")
-    assert row2.contains("Give the model a freehand!")
+    assert !row2.contains("Give the model a freehand!")
+    assert freebloodhand.brand.tagline() == ""
+    assert freebloodhand.brand.mark_row(1).contains("freebloodhand")
     assert row4.contains("gpt-6.1-sol · high · ChatGPT plan")
-    assert mark_row(0).contains("⢰")
     assert short_path("/Users/kenny/Dev", "/Users/kenny") == "~/Dev"
+}
+
+test "rules and dim text use FreeHand's ANSI colors" {
+    let line = rule(4)
+    assert line.contains("\u{1b}[0;38;5;240m")
+    let foot = footer("gpt-6.1-sol", "high", 80)
+    assert foot.contains("\u{1b}[0;38;5;247m")
+    let empty = prompt_line("", 0)
+    assert empty.contains("\u{1b}[0;38;5;247m")
+    assert empty.contains("\u{1b}[0;38;5;141;1m")
 }
 
 test "footer and placeholder match the FreeHand input zone" {
