@@ -1,0 +1,26 @@
+namespace freebloodhand.look
+
+test "banner keeps the FreeHand mark, tagline, and model line" {
+    let row1 = banner_row(1, "gpt-6.1-sol", "high", "ChatGPT plan", "~/work")
+    let row2 = banner_row(2, "gpt-6.1-sol", "high", "ChatGPT plan", "~/work")
+    let row4 = banner_row(4, "gpt-6.1-sol", "high", "ChatGPT plan", "~/work")
+    assert row1.contains("freebloodhand")
+    assert row1.contains("v0.1.0")
+    assert row2.contains("Give the model a freehand!")
+    assert row4.contains("gpt-6.1-sol · high · ChatGPT plan")
+    assert mark_row(0).contains("⢰")
+    assert short_path("/Users/kenny/Dev", "/Users/kenny") == "~/Dev"
+}
+
+test "footer and placeholder match the FreeHand input zone" {
+    let foot = footer("gpt-6.1-sol", "high", 110)
+    assert foot.contains("gpt-6.1-sol · high")
+    assert foot.contains("? for shortcuts")
+    assert !foot.contains("signed in")
+    assert !foot.contains("Ctrl-C")
+    let empty = prompt_line("", 0)
+    assert empty.contains("›")
+    assert empty.contains("Ask anything · / commands · @ files")
+    assert rule(8).contains("─")
+    assert matching("/he").contains("/help")
+}

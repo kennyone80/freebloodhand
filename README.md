@@ -45,7 +45,7 @@ The code lives in `src/`: sign-in in `src/auth/`, the model client in `src/model
 ./freebloodhand
 ```
 
-`./freebloodhand` with no arguments opens the interactive prompt. In a terminal, the reply appears as the model writes it, bash commands show as they run, and the input box stays at the bottom. Left and right arrows move the cursor, Backspace deletes, Up and Down walk through earlier lines, Enter sends, and Ctrl-C or `/quit` leaves. If the input or the output is not a terminal, the plain `>` prompt is used instead. `./freebloodhand -h` prints help.
+`./freebloodhand` with no arguments opens the interactive prompt. In a terminal, the screen follows FreeHand: the logo, two thin rules, `› Ask anything · / commands · @ files`, and `? for shortcuts`. The reply appears as the model writes it. `/help` lists the commands. If the input or the output is not a terminal, the plain `>` prompt is used instead. `./freebloodhand -h` prints help.
 
 The longer plan for the missing FreeHand pieces is in `docs/PLAN.md`.
 
@@ -99,7 +99,7 @@ PKCE uses Blood's SHA-256 helper for a local hash. That is not a network TLS con
 ## Known limits
 
 - Real ChatGPT sign-in was not tried here: this environment has no ChatGPT account.
-- The bottom input box is a small terminal UI, not FreeHand's full Markdown interface. A window resize is picked up on the next key press. If the program is killed during a turn, run `reset` if the terminal scroll area looks stuck.
+- The startup screen, the input rules, and the footer follow FreeHand 0.1.3. Several slash commands and keys are listed but not all of them do FreeHand's work yet; `docs/PLAN.md` says which. A window resize is picked up on the next key press. If the program is killed during a turn, run `reset` if the terminal scroll area looks stuck.
 - Piped input, including the tests, keeps the plain `>` prompt.
 - Login waits for the browser callback; a 10-minute timeout is intended, but a stuck browser can still sit on the local listener.
 - Live printing follows `response.output_text.delta` events. If a reply arrives with no deltas, the finished text is printed at the end.

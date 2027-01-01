@@ -77,15 +77,17 @@ priv fn show_reply(summary: str) -> () needs { std.sys.Stdio, std.sys.Fs, std.sy
     }
 }
 
-priv fn status_line(model: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let signed = try {
+priv fn status_line(model: str, effort: str, cwd: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let plan = try {
         let text = freebloodhand.auth.status_text()?
-        if text.starts_with("Signed in") { "signed in" } else { "signed out" }
+        if text.starts_with("Signed in") { "ChatGPT plan" } else { "Not signed in: /login, or set OPENAI_API_KEY" }
     } catch {
-        std.sys.IoError { .. } => "signed out",
-        std.Malformed { .. } => "signed out",
+        std.sys.IoError { .. } => "Not signed in: /login, or set OPENAI_API_KEY",
+        std.Malformed { .. } => "Not signed in: /login, or set OPENAI_API_KEY",
     }
-    "$model · $signed · /quit or Ctrl-C"
+    let home = std.sys.home_dir() ?? ""
+    let place = freebloodhand.look.short_path(cwd, home)
+    "$model\n$effort\n$plan\n$place"
 }
 
 priv fn interactive_plain() -> u8 needs { std.sys.Host } {
@@ -136,6 +138,25 @@ priv fn interactive_plain() -> u8 needs { std.sys.Host } {
     }
 }
 
+priv fn run_command(line: str, model: str, effort: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let cmd = line.split(" ")[0].clone()
+    if cmd == "/help" {
+        freebloodhand.look.help_text()
+    } else if cmd == "/status" {
+        let signed = try {
+            freebloodhand.auth.status_text()?
+        } catch {
+            std.sys.IoError { .. } => "Not signed in.\n",
+            std.Malformed { .. } => "Not signed in.\n",
+        }
+        "$signed$model · $effort\n"
+    } else if freebloodhand.look.command_about(cmd.clone()).is_empty() {
+        "No command $cmd. /help lists them; a space first sends it to the model."
+    } else {
+        "$cmd is listed, and this port does not run it yet."
+    }
+}
+
 priv fn tui_session(move screen: freebloodhand.tui.Screen, move s: freebloodhand.agent.Session) -> (freebloodhand.tui.Screen, u8) needs { std.sys.Host } {
     loop (s: freebloodhand.agent.Session = s, screen: freebloodhand.tui.Screen = screen) {
         let (screen, got) = freebloodhand.tui.read_line(move screen)
@@ -148,6 +169,11 @@ priv fn tui_session(move screen: freebloodhand.tui.Screen, move s: freebloodhand
         }
         if line == "/quit" || line == "/exit" {
             break (screen, 0)
+        }
+        if line.starts_with("/") {
+            let answer = run_command(line.clone(), s.model.clone(), s.effort.clone())
+            freebloodhand.display.line(answer)
+            continue(s, screen)
         }
         let turned = try {
             let token = freebloodhand.auth.access_token(false)?
@@ -185,7 +211,7 @@ priv fn interactive_tui() -> u8 needs { std.sys.Host } {
     let cwd = std.sys.Env.var("PWD") ?? "."
     let model = std.sys.Env.var("FREEBLOODHAND_MODEL") ?? "gpt-6.1-sol"
     let opened = try {
-        freebloodhand.agent.open_session(sessions_root(), cwd, model.clone())?
+        freebloodhand.agent.open_session(sessions_root(), cwd.clone(), model.clone())?
     } catch {
         std.sys.IoError { path, .. } => {
             std.sys.Stdio.eprintln("I/O error: $path")
@@ -197,11 +223,10 @@ priv fn interactive_tui() -> u8 needs { std.sys.Host } {
         },
     }
     let screen = try {
-        freebloodhand.tui.open(move status_line(model))?
+        freebloodhand.tui.open(move status_line(model, opened.effort.clone(), cwd.clone()))?
     } catch {
         std.sys.IoError { .. } => return interactive_plain(),
     }
-    freebloodhand.display.line("freebloodhand. Type a task, or /quit.")
     let (screen, code) = tui_session(move screen, move opened)
     freebloodhand.tui.close(move screen)
     code

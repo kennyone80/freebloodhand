@@ -49,7 +49,12 @@ priv fn write_tty(text: str) -> () needs { std.sys.Stdio } {
 }
 
 priv fn scroll_bottom(rows: u64) -> u64 {
-    if rows > 4 { rows - 4 } else { 1 }
+    if rows > 5 { rows - 4 } else { 1 }
+}
+
+priv fn packed(status: str, i: u64) -> str {
+    let parts = status.split("\n")
+    if i < parts.len() { parts[i].clone() } else { "" }
 }
 
 priv fn save_state(rows: u64, cols: u64, out_row: u64, out_col: u64) -> () needs { std.sys.Env, std.sys.Fs } {
@@ -68,32 +73,42 @@ priv fn load_num(parts: Vec<str>, i: u64, fallback: u64) -> u64 {
 
 priv fn redraw_box(rows: u64, cols: u64, status: str, text: str, cursor: u64) -> () needs { std.sys.Stdio } {
     let top = scroll_bottom(rows)
-    let status_row = top + 1
-    let input_row = top + 3
+    let rule_row = top + 1
+    let input_row = top + 2
+    let lower_row = top + 3
     write_tty("\u{1b}7")
-    write_tty("\u{1b}[$status_row;1H\u{1b}[2K$status")
-    write_tty("\u{1b}[${top + 2};1H\u{1b}[2K+")
-    let width = if cols > 2 { cols - 2 } else { 1 }
-    for _ in 0..width {
-        write_tty("-")
-    }
-    write_tty("+")
-    let shown = if text.len() + 4 > cols && cols > 6 {
-        let start = text.floor_char_boundary(text.len() - (cols - 6))
-        text[start..text.len()].clone()
+    write_tty("\u{1b}[$rule_row;1H\u{1b}[2K${freebloodhand.look.rule(cols)}")
+    write_tty("\u{1b}[$input_row;1H\u{1b}[2K${freebloodhand.look.prompt_line(text, cursor)}")
+    write_tty("\u{1b}[$lower_row;1H\u{1b}[2K${freebloodhand.look.rule(cols)}")
+    if text == "?" || (text.starts_with("/") && !text.contains(" ")) {
+        let matches = freebloodhand.look.matching(if text == "?" { "/" } else { text.clone() })
+        let shown = if matches.len() > 8 { 8 } else { matches.len() }
+        write_tty("\u{1b}[$rows;1H\u{1b}[2K")
+        if text == "?" {
+            write_tty("${freebloodhand.look.DIM}? for shortcuts${freebloodhand.look.RESET}")
+        } else if shown > 0 {
+            let name = matches[0].clone()
+            write_tty("${freebloodhand.look.ACCENT} ❯ $name${freebloodhand.look.RESET}  ${freebloodhand.look.DIM}${freebloodhand.look.command_about(name)}${freebloodhand.look.RESET}")
+        }
     } else {
-        text.clone()
+        write_tty("\u{1b}[$rows;1H\u{1b}[2K${freebloodhand.look.footer(packed(status.clone(), 0), packed(status, 1), cols)}")
     }
-    write_tty("\u{1b}[$input_row;1H\u{1b}[2K| $shown")
-    write_tty("\u{1b}[$rows;1H\u{1b}[2K+")
-    for _ in 0..width {
-        write_tty("-")
-    }
-    write_tty("+")
-    let col = cursor + 3
+    let col = if text.is_empty() { 4 } else { cursor + 3 }
     let col = if col < cols { col } else { cols }
     write_tty("\u{1b}[$input_row;${col}H")
     write_tty("\u{1b}8")
+}
+
+priv fn draw_banner(status: str) -> () needs { std.sys.Stdio } {
+    let model = packed(status.clone(), 0)
+    let effort = packed(status.clone(), 1)
+    let plan = packed(status.clone(), 2)
+    let place = packed(status, 3)
+    write_tty("\u{1b}[2J\u{1b}[3J\u{1b}[H")
+    for i in 0..freebloodhand.look.banner_rows() {
+        write_tty("${freebloodhand.look.banner_row(i, model.clone(), effort.clone(), plan.clone(), place.clone())}\r\n")
+    }
+    write_tty("\r\n")
 }
 
 priv fn redraw(screen: Screen) -> () needs { std.sys.Stdio } {
@@ -168,10 +183,12 @@ pub fn open(move status: str) -> Screen needs { std.sys.Fs, std.sys.Tty, std.sys
         editor: freebloodhand.editor.fresh(),
     }
     set_active(true)
-    save_state(screen.rows, screen.cols, 1, 1)
+    draw_banner(screen.status.clone())
     let bottom = scroll_bottom(screen.rows)
+    let start = freebloodhand.look.banner_rows() + 2
+    save_state(screen.rows, screen.cols, start, 1)
     write_tty("\u{1b}[1;${bottom}r")
-    write_tty("\u{1b}[${bottom};1H")
+    write_tty("\u{1b}[$start;1H")
     redraw(screen)
     screen
 }
@@ -245,7 +262,7 @@ pub fn read_line(move screen: Screen) -> (Screen, Option<str>) needs { std.sys.F
                 continue(screen, rest)
             },
             .Submit { line } => {
-                write_output("> $line\n")
+                write_output("${freebloodhand.look.ACCENT} › ${freebloodhand.look.RESET}${freebloodhand.look.BOLD}$line${freebloodhand.look.RESET}\n")
                 break (screen, .Some(line))
             },
             .Quit => break (screen, .None),

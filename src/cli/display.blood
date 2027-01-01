@@ -8,6 +8,7 @@ priv fn flag_path(name: str) -> str needs { std.sys.Env } {
 pub fn begin_turn() -> () needs { std.sys.Fs, std.sys.Env } {
     let _ = try freebloodhand.securefs.remove_if_present(flag_path("stream-painted"))
     let _ = try freebloodhand.securefs.remove_if_present(flag_path("stream-nl"))
+    let _ = try freebloodhand.securefs.remove_if_present(flag_path("reply-open"))
 }
 
 pub fn painted() -> bool needs { std.sys.Fs, std.sys.Env } {
@@ -27,7 +28,15 @@ pub fn token(text: str) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, st
     } else {
         let _ = try freebloodhand.securefs.remove_if_present(flag_path("stream-nl"))
     }
+    paint(text, true)
+}
+
+priv fn paint(text: str, reply: bool) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     if freebloodhand.tui.active() {
+        if reply && !(std.sys.Fs.exists(flag_path("reply-open")) ?? false) {
+            freebloodhand.tui.write_output("${freebloodhand.look.RULE} ├─ ${freebloodhand.look.RESET}")
+            let _ = try freebloodhand.securefs.write_private(flag_path("reply-open"), "1")
+        }
         freebloodhand.tui.write_output(text)
     } else {
         let _ = try std.sys.Stdio.write_out(text)
@@ -35,7 +44,8 @@ pub fn token(text: str) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, st
 }
 
 pub fn line(text: str) -> () needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    token("$text\n")
+    mark_first()
+    paint("$text\n", false)
 }
 
 /// End a painted reply with a newline when the last piece did not already have one.

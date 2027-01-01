@@ -61,7 +61,7 @@ pub fn open_session(root: str, move workdir: str, move model: str) -> Session ne
         saved_text: "",
         turn: 0,
         model,
-        effort: "medium",
+        effort: "high",
         workdir,
         session_id,
     }
@@ -97,6 +97,20 @@ priv fn run_bash(command: str, timeout_s: u64, workdir: str) -> str needs { std.
         text.push("\n[exit $code]")
     }
     text
+}
+
+priv fn tool_summary(command: str, output: str) -> str {
+    let failed = !output.contains("[exit 0]")
+    let kind = if command.contains("grep") || command.starts_with("rg ") { "Searched" } else if command.starts_with("cat ") || command.starts_with("head ") { "Read 1 file" } else if command.starts_with("ls") { "Listed 1 directory" } else { "Ran 1 shell command" }
+    let line = "${freebloodhand.look.RULE} ├─ ${freebloodhand.look.RESET}${freebloodhand.look.DIM}$kind${freebloodhand.look.RESET}"
+    if failed {
+        line.push("\n${freebloodhand.look.RULE} │     ${freebloodhand.look.RESET}${freebloodhand.look.SHELL}$ $command${freebloodhand.look.RESET}")
+        let shown = compact_output(output)
+        for piece in shown.lines() {
+            line.push("\n${freebloodhand.look.RULE} │       ${freebloodhand.look.RESET}${freebloodhand.look.DIM}$piece${freebloodhand.look.RESET}")
+        }
+    }
+    line
 }
 
 priv fn compact_output(text: str) -> str {
@@ -147,9 +161,9 @@ pub fn run_turn(move s: Session, token: str, interactive: bool) -> (Session, str
             let (name, command, timeout_s) = call_args(call.clone())
             let call_id = freebloodhand.jsonx.field_str(call, "call_id") ?? ""
             let result = if name == "bash" {
-                freebloodhand.display.line("bash: $command")
+                freebloodhand.display.line("${freebloodhand.look.RULE} ├─ ${freebloodhand.look.RESET}Running 1 shell command…")
                 let output = run_bash(command, timeout_s, s.workdir.clone())
-                freebloodhand.display.line(compact_output(output.clone()))
+                freebloodhand.display.line(tool_summary(command, output.clone()))
                 output
             } else {
                 "unknown tool $name"
