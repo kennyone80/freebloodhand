@@ -15,10 +15,34 @@ test "no arguments opens the interactive prompt" {
                 fail e
             },
         }
-        if code != 0 || !out.contains("> ") || out.contains("Commands:") || out.contains("Sign in with a ChatGPT subscription") {
+        if code != 0 || !out.contains("> ") || out.contains("Commands:") || out.contains("Sign in with a ChatGPT subscription") || out.contains("\u{1b}") {
             std.r#test.TempDir.close_quiet(move dir)
             assert false
         }
+        std.r#test.TempDir.close(move dir)?
+    }
+}
+
+test "piped interactive mode stays on the plain prompt" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Stdio.Capture, std.sys.Random.Live, std.sys.Unix.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Signals.Live, std.sys.Tty.Live, std.sys.TlsRoots.Live } {
+        let dir = std.r#test.TempDir.with_prefix("fbh-plain")?
+        std.sys.Env.Test.set("FREEBLOODHAND_HOME", dir.path())
+        std.sys.Stdio.Capture.feed_text("/quit\n")
+        let args: Vec<str> = []
+        let code = dispatch(args)
+        let out = try {
+            std.sys.Stdio.Capture.stdout_text()?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        if code != 0 || !out.contains("> ") || out.contains("\u{1b}[") {
+            std.r#test.TempDir.close_quiet(move dir)
+            assert false
+        }
+        assert !freebloodhand.tui.available()
         std.r#test.TempDir.close(move dir)?
     }
 }

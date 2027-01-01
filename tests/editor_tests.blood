@@ -1,0 +1,51 @@
+namespace freebloodhand.editor
+
+test "line editor inserts, moves, and deletes" {
+    let s = fresh()
+    let (s, _) = apply(move s, .Char { ch: "a" })
+    let (s, _) = apply(move s, .Char { ch: "b" })
+    let (s, _) = apply(move s, .Left)
+    let (s, _) = apply(move s, .Char { ch: "X" })
+    assert s.text == "aXb"
+    assert s.cursor == 2
+    let (s, _) = apply(move s, .Backspace)
+    assert s.text == "ab"
+    let (s, _) = apply(move s, .Home)
+    assert s.cursor == 0
+    let (s, _) = apply(move s, .End)
+    assert s.cursor == 2
+    let (s, action) = apply(move s, .Enter)
+    assert s.text == ""
+    match action {
+        .Submit { line } => assert line == "ab",
+        .Redraw | .Quit | .None => assert false,
+    }
+}
+
+test "line editor walks history" {
+    let s = fresh()
+    let (s, _) = apply(move s, .Char { ch: "o" })
+    let (s, _) = apply(move s, .Char { ch: "n" })
+    let (s, _) = apply(move s, .Char { ch: "e" })
+    let (s, _) = apply(move s, .Enter)
+    let (s, _) = apply(move s, .Char { ch: "t" })
+    let (s, _) = apply(move s, .Up)
+    assert s.text == "one"
+    let (s, _) = apply(move s, .Down)
+    assert s.text == "t"
+}
+
+test "raw keys decode arrows and ctrl-c" {
+    let (left, n) = decode([27, '[', 'D'])
+    assert n == 3
+    match left {
+        .Left => assert true,
+        .Char { .. } | .Right | .Backspace | .Home | .End | .Up | .Down | .Enter | .Cancel | .Ignore => assert false,
+    }
+    let (cancel, n2) = decode([3])
+    assert n2 == 1
+    match cancel {
+        .Cancel => assert true,
+        .Char { .. } | .Left | .Right | .Backspace | .Home | .End | .Up | .Down | .Enter | .Ignore => assert false,
+    }
+}

@@ -165,6 +165,28 @@ priv fn sse_events(body: str) -> Vec<str> {
     events
 }
 
+/// Paint complete `response.output_text.delta` events that were not painted yet.
+/// Returns how many complete SSE events have now been seen.
+pub fn paint_deltas(body: str, already: u64) -> u64 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let events = sse_events(body)
+    let seen = events.len()
+    let i = already
+    while i < seen {
+        let data = events[i].clone()
+        if data.trim() != "[DONE]" {
+            let parsed = freebloodhand.jsonx.parse(data) ?? freebloodhand.jsonx.jnull()
+            let kind = freebloodhand.jsonx.field_str(parsed.clone(), "type") ?? ""
+            if kind == "response.output_text.delta" {
+                if freebloodhand.jsonx.field_str(parsed, "delta") is .Some(delta) {
+                    freebloodhand.display.token(delta)
+                }
+            }
+        }
+        i += 1
+    }
+    seen
+}
+
 pub fn read_stream(body: str) -> std.json.Value fails { ModelError } {
     let items: Vec<std.json.Value> = []
     let final: Option<std.json.Value> = .None
@@ -195,7 +217,7 @@ pub fn read_stream(body: str) -> std.json.Value fails { ModelError } {
     }
 }
 
-pub fn send(token: str, body: std.json.Value, session_id: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random } fails { ModelError, std.sys.IoError } {
+pub fn send(token: str, body: std.json.Value, session_id: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.Clock } fails { ModelError, std.sys.IoError } {
     let url = "${freebloodhand.auth.api_base()}/responses"
     let headers: Vec<str> = [
         "Authorization: Bearer $token",
@@ -203,7 +225,7 @@ pub fn send(token: str, body: std.json.Value, session_id: str) -> std.json.Value
         "session_id: $session_id",
     ]
     let reply = try {
-        freebloodhand.httpcurl.post_json(url, headers, freebloodhand.jsonx.encode(body), 300)?
+        freebloodhand.httpcurl.post_json_stream(url, headers, freebloodhand.jsonx.encode(body), 300)?
     } catch {
         freebloodhand.httpcurl.HttpError { message } => fail ModelError { message, status: 0, body: "" },
         std.sys.IoError { path, .. } => fail ModelError { message: "model request failed ($path)", status: 0, body: "" },

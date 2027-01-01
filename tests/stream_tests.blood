@@ -1,0 +1,55 @@
+namespace freebloodhand.model
+
+test "first streamed delta is printed before the mock stream ends" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Stdio.Capture, std.sys.Random.Live } {
+        let dir = std.r#test.TempDir.with_prefix("fbh-live")?
+        std.sys.Env.Test.set("FREEBLOODHAND_HOME", dir.path())
+        std.sys.Env.Test.set("PATH", "/usr/bin:/bin")
+        std.sys.Env.Test.set("FREEBLOODHAND_STREAM_MARK", dir.path())
+        let marks = dir.path()
+        let c1 = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hel\"}\n\n"
+        let c2 = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"lo\"}\n\n"
+        let c3 = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\"}]}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n"
+        let script = "{\"requests\":1,\"marks\":${freebloodhand.jsonx.encode(freebloodhand.jsonx.jstr(marks))},\"replies\":[{\"status\":200,\"content_type\":\"text/event-stream\",\"chunks\":[{\"delay_ms\":0,\"text\":${freebloodhand.jsonx.encode(freebloodhand.jsonx.jstr(c1))}},{\"delay_ms\":700,\"text\":${freebloodhand.jsonx.encode(freebloodhand.jsonx.jstr(c2))}},{\"delay_ms\":50,\"text\":${freebloodhand.jsonx.encode(freebloodhand.jsonx.jstr(c3))}}]}]}"
+        let started = try {
+            freebloodhand.testmock.start(dir.path(), script)?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        let (child, port, _) = started
+        std.sys.Env.Test.set("FREEBLOODHAND_API_BASE", "http://127.0.0.1:$port")
+        try {
+            let body = build_body("gpt-test", "prompt", [user_item("hi")], "medium", true)
+            let resp = send("stream-token", body, "session")?
+            let digested = digest(resp)
+            assert digested.text == "Hello"
+            let out = std.sys.Stdio.Capture.stdout_text()?
+            assert out.contains("Hel")
+            assert out.contains("lo")
+            let first = std.sys.Fs.read_text(std.path.join(dir.path(), "first_print"))?
+            let ended = std.sys.Fs.read_text(std.path.join(dir.path(), "stream_end"))?
+            let first_n = std.num.parse_f64(first.trim())?
+            let ended_n = std.num.parse_f64(ended.trim())?
+            assert first_n < ended_n
+            assert freebloodhand.securefs.list_names(std.path.join(dir.path(), "tmp"))?.len() == 0
+        } catch {
+            e => {
+                std.sys.IoChild.abort(move child)
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        try {
+            let _ = std.sys.IoChild.wait(move child)?
+        } catch {
+            e => {
+                std.r#test.TempDir.close_quiet(move dir)
+                fail e
+            },
+        }
+        std.r#test.TempDir.close(move dir)?
+    }
+}

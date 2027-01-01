@@ -1,0 +1,180 @@
+namespace freebloodhand.editor
+
+pub struct State {
+    pub text: str,
+    pub cursor: u64,
+    pub history: Vec<str>,
+    pub hist: u64,
+    pub draft: str,
+}
+
+pub enum Key {
+    Char { ch: str },
+    Left,
+    Right,
+    Backspace,
+    Home,
+    End,
+    Up,
+    Down,
+    Enter,
+    Cancel,
+    Ignore,
+}
+
+pub enum Action {
+    Redraw,
+    Submit { line: str },
+    Quit,
+    None,
+}
+
+pub fn fresh() -> State {
+    State { text: "", cursor: 0, history: [], hist: 0, draft: "" }
+}
+
+priv fn prev_boundary(text: str, at: u64) -> u64 {
+    if at == 0 {
+        return 0
+    }
+    let i = at - 1
+    while i > 0 && !text.is_char_boundary(i) {
+        i -= 1
+    }
+    i
+}
+
+priv fn next_boundary(text: str, at: u64) -> u64 {
+    if at >= text.len() {
+        return text.len()
+    }
+    let i = at + 1
+    while i < text.len() && !text.is_char_boundary(i) {
+        i += 1
+    }
+    i
+}
+
+pub fn apply(move s: State, key: Key) -> (State, Action) {
+    match key {
+        .Char { ch } => {
+            let left = s.text[0..s.cursor].clone()
+            let right = s.text[s.cursor..s.text.len()].clone()
+            let text = left
+            text.push(ch)
+            text.push(right)
+            let cursor = s.cursor + ch.len()
+            (State { text, cursor, history: s.history, hist: s.history.len(), draft: s.draft }, .Redraw)
+        },
+        .Left => {
+            let cursor = prev_boundary(s.text, s.cursor)
+            (State { cursor, ..s }, .Redraw)
+        },
+        .Right => {
+            let cursor = next_boundary(s.text, s.cursor)
+            (State { cursor, ..s }, .Redraw)
+        },
+        .Backspace => {
+            if s.cursor == 0 {
+                (s, .None)
+            } else {
+                let start = prev_boundary(s.text, s.cursor)
+                let left = s.text[0..start].clone()
+                let right = s.text[s.cursor..s.text.len()].clone()
+                let text = left
+                text.push(right)
+                (State { text, cursor: start, history: s.history, hist: s.hist, draft: s.draft }, .Redraw)
+            }
+        },
+        .Home => (State { cursor: 0, ..s }, .Redraw),
+        .End => (State { cursor: s.text.len(), ..s }, .Redraw),
+        .Up => {
+            if s.history.len() == 0 || s.hist == 0 {
+                (s, .None)
+            } else {
+                let draft = if s.hist == s.history.len() { s.text.clone() } else { s.draft.clone() }
+                let hist = s.hist - 1
+                let text = s.history[hist].clone()
+                let cursor = text.len()
+                (State { text, cursor, history: s.history, hist, draft }, .Redraw)
+            }
+        },
+        .Down => {
+            if s.hist >= s.history.len() {
+                (s, .None)
+            } else {
+                let hist = s.hist + 1
+                let text = if hist == s.history.len() { s.draft.clone() } else { s.history[hist].clone() }
+                let cursor = text.len()
+                (State { text, cursor, history: s.history, hist, draft: s.draft }, .Redraw)
+            }
+        },
+        .Enter => {
+            let line = s.text.trim()
+            let history = s.history.clone()
+            if !line.is_empty() {
+                history.push(line.clone())
+            }
+            (State { text: "", cursor: 0, history, hist: history.len(), draft: "" }, .Submit { line })
+        },
+        .Cancel => (s, .Quit),
+        .Ignore => (s, .None),
+    }
+}
+
+/// Decode one key from a raw byte buffer. Returns the key and how many bytes it used.
+pub fn decode(bytes: [u8]) -> (Key, u64) {
+    if bytes.len == 0 {
+        return (.Ignore, 0)
+    }
+    let b = bytes[0]
+    if b == 3 {
+        return (.Cancel, 1)
+    }
+    if b == 13 || b == 10 {
+        return (.Enter, 1)
+    }
+    if b == 127 || b == 8 {
+        return (.Backspace, 1)
+    }
+    if b == 1 {
+        return (.Home, 1)
+    }
+    if b == 5 {
+        return (.End, 1)
+    }
+    if b == 27 {
+        if bytes.len >= 3 && bytes[1] == '[' {
+            match bytes[2] {
+                'D' => return (.Left, 3),
+                'C' => return (.Right, 3),
+                'H' => return (.Home, 3),
+                'F' => return (.End, 3),
+                'A' => return (.Up, 3),
+                'B' => return (.Down, 3),
+                _ => return (.Ignore, 3),
+            }
+        }
+        return (.Ignore, 1)
+    }
+    if b < 32 {
+        return (.Ignore, 1)
+    }
+    let n = 1u64
+    if b >= 240 { n = 4 }
+    else if b >= 224 { n = 3 }
+    else if b >= 192 { n = 2 }
+    if n > bytes.len {
+        return (.Ignore, 0)
+    }
+    let raw = std.bytes.Bytes.new()
+    for i in 0..n {
+        raw.push_byte(bytes[i])
+    }
+    let ch = raw.to_str() ?? ""
+    if ch.is_empty() {
+        (.Ignore, n)
+    } else {
+        (.Char { ch }, n)
+    }
+}

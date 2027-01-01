@@ -1,0 +1,198 @@
+namespace freebloodhand.look
+
+/// FreeHand v0.1.3 dark palette. Hex values are from style.py. The ANSI sequences
+/// are the ones FreeHand's prompt_toolkit output writes for those roles:
+/// rule #55555C -> 38;5;240, dim #9C9CA1 -> 38;5;247, accent #A48BFF -> 38;5;141.
+pub const DIM: str = "\u{1b}[0;38;5;247m"
+pub const RULE: str = "\u{1b}[0;38;5;240m"
+pub const ACCENT: str = "\u{1b}[0;38;5;141;1m"
+pub const TEXT: str = "\u{1b}[0;38;5;255m"
+pub const BOLD: str = "\u{1b}[0;1m"
+pub const ITALIC_DIM: str = "\u{1b}[0;38;5;247;3m"
+pub const SHELL: str = "\u{1b}[0;38;5;204m"
+pub const WARN: str = "\u{1b}[0;38;5;214m"
+pub const RESET: str = "\u{1b}[0m"
+
+pub const NAME: str = "freebloodhand"
+pub const VERSION: str = "0.1.0"
+pub const PLACEHOLDER: str = "Ask anything · / commands · @ files"
+pub const HINT: str = "? for shortcuts"
+
+pub fn short_path(path: str, home: str) -> str {
+    if path == home {
+        "~"
+    } else if path.starts_with("$home/") {
+        "~${path[home.len()..path.len()]}"
+    } else {
+        path.clone()
+    }
+}
+
+pub fn about(model: str, effort: str, plan: str) -> str {
+    "$model · $effort · $plan"
+}
+
+/// One banner row, already coloured. `drawn` is false when the terminal is too narrow for the mark.
+pub fn banner_row(i: u64, model: str, effort: str, plan: str, where: str) -> str {
+    let beside = if i == 1 {
+        "$BOLD$NAME$RESET  ${DIM}v$VERSION$RESET"
+    } else if i == 2 {
+        let tag = freebloodhand.brand.tagline()
+        if tag.is_empty() { "" } else { "$ITALIC_DIM$tag$RESET" }
+    } else if i == 4 {
+        "$DIM${about(model, effort, plan)}$RESET"
+    } else if i == 5 {
+        "$DIM$where$RESET"
+    } else {
+        ""
+    }
+    let mark = freebloodhand.brand.mark_row(i)
+    if beside.is_empty() {
+        "  $mark"
+    } else {
+        "  $mark   $beside"
+    }
+}
+
+pub fn banner_rows() -> u64 {
+    freebloodhand.brand.rows()
+}
+
+pub fn rule(cols: u64) -> str {
+    let line = "$RULE"
+    for _ in 0..cols {
+        line.push("─")
+    }
+    line.push(RESET)
+    line
+}
+
+pub fn footer(model: str, effort: str, cols: u64) -> str {
+    let _ = cols
+    "$DIM  $model · $effort   $HINT$RESET"
+}
+
+pub fn prompt_line(text: str, cursor: u64) -> str {
+    let _ = cursor
+    if text.is_empty() {
+        "$ACCENT› $RESET$DIM$PLACEHOLDER$RESET"
+    } else {
+        "$ACCENT› $RESET$TEXT$text$RESET"
+    }
+}
+
+/// Terminal column of the input cursor, 1-based.
+/// FreeHand's prompt_toolkit prefix is `› `, so the text starts in column 3.
+/// An empty line shows the placeholder, and the cursor sits on its first letter.
+/// `cursor` is a byte offset into `text`; each character before it counts as one column.
+pub fn input_cursor_col(text: str, cursor: u64, cols: u64) -> u64 {
+    let end = if cursor < text.len() { cursor } else { text.len() }
+    let end = text.floor_char_boundary(end)
+    let before = text[0..end].clone()
+    let col: u64 = 3
+    for _ in before.chars() {
+        col += 1
+    }
+    if cols == 0 {
+        col
+    } else if col < cols {
+        col
+    } else {
+        cols
+    }
+}
+
+pub fn command_names() -> Vec<str> {
+    [
+        "/diff", "/undo", "/copy", "/fork", "/context", "/thinking", "/export",
+        "/new", "/resume", "/rename", "/status", "/quit",
+        "/model", "/effort", "/usage",
+        "/login", "/logout", "/mcp", "/skills", "/theme", "/vim", "/mouse", "/help",
+    ]
+}
+
+pub fn command_about(name: str) -> str {
+    if name == "/diff" { "file changes since your last message (/diff all: since the first; /diff PATH: one file)" }
+    else if name == "/undo" { "put the files back as they were before your last message" }
+    else if name == "/copy" { "copy the model's last reply (/copy 2: the one before it; /copy code: a code block in it)" }
+    else if name == "/fork" { "copy this conversation into a new session and go on there (also /branch)" }
+    else if name == "/context" { "open the model's editable transcript in $$EDITOR" }
+    else if name == "/thinking" { "show the model's reasoning summaries (full) or leave them out" }
+    else if name == "/export" { "save this session as a web page (or Markdown: /export notes.md)" }
+    else if name == "/new" { "start a new session in this directory" }
+    else if name == "/resume" { "switch to an earlier session (ctrl+a: every folder's; ctrl+r renames, ctrl+d deletes)" }
+    else if name == "/rename" { "give this session a title" }
+    else if name == "/status" { "model, credentials, context and cost of this session" }
+    else if name == "/quit" { "leave (Ctrl-D also works)" }
+    else if name == "/model" { "switch the model" }
+    else if name == "/effort" { "reasoning effort, among those the model takes" }
+    else if name == "/usage" { "this session's tokens and cost (and your ChatGPT plan's page)" }
+    else if name == "/login" { "sign in with ChatGPT, or save an OpenAI or Anthropic API key" }
+    else if name == "/logout" { "remove the ChatGPT sign-in or a saved API key" }
+    else if name == "/mcp" { "your MCP servers and their tools" }
+    else if name == "/skills" { "the skills a new session here is told about" }
+    else if name == "/theme" { "dark or light colours, or auto (the terminal's)" }
+    else if name == "/vim" { "vim keys in the input, or back to the usual ones" }
+    else if name == "/mouse" { "turn mouse capture off (the terminal selects) or back on (wheel scrolls, drag copies)" }
+    else if name == "/help" { "commands and keys" }
+    else { "" }
+}
+
+pub fn matching(prefix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in command_names() {
+        if name.starts_with(prefix) {
+            out.push(name.clone())
+        }
+    }
+    out
+}
+
+pub fn help_text() -> str {
+    let out = ""
+    let groups: Vec<str> = ["Conversation", "Session", "Model", "Setup"]
+    for title in groups {
+        out.push("$BOLD$title$RESET\n")
+        for name in command_names() {
+            if group_of(name) == title {
+                out.push("  $ACCENT$name$RESET  $DIM${command_about(name)}$RESET\n")
+            }
+        }
+        out.push("\n")
+    }
+    out.push("${BOLD}Keys$RESET\n")
+    out.push("  $ACCENT/$RESET commands    $ACCENT@$RESET mention a file    $ACCENT!$RESET shell command\n")
+    out.push("  ${ACCENT}enter$RESET send    ${ACCENT}↑ ↓$RESET history    $ACCENT?$RESET these keys    ${ACCENT}ctrl+d$RESET quit\n")
+    out
+}
+
+priv fn group_of(name: str) -> str {
+    if name == "/new" || name == "/resume" || name == "/rename" || name == "/status" || name == "/quit" {
+        "Session"
+    } else if name == "/model" || name == "/effort" || name == "/usage" {
+        "Model"
+    } else if name == "/login" || name == "/logout" || name == "/mcp" || name == "/skills" || name == "/theme" || name == "/vim" || name == "/mouse" || name == "/help" {
+        "Setup"
+    } else {
+        "Conversation"
+    }
+}
+
+pub fn shortcut_lines(cols: u64) -> Vec<str> {
+    let keys: Vec<str> = ["/", "@", "!", "enter", "alt+enter", "↑ ↓", "ctrl+r", "ctrl+g", "alt+p", "esc", "esc esc", "ctrl+o", "ctrl+v", "pgup pgdn", "ctrl+f", "alt+↑ ↓", "ctrl+l", "ctrl+d", "\\ enter", "?"]
+    let what: Vec<str> = ["commands", "mention a file", "shell command", "send", "new line", "history", "search history", "edit in $$EDITOR", "switch model", "stop the model", "rewind, or clear", "command output", "paste an image", "scroll", "search", "your messages", "redraw", "quit", "new line", "these keys"]
+    let cols_n = if cols >= 90 { 3 } else if cols >= 56 { 2 } else { 1 }
+    let rows = (keys.len() + cols_n - 1) / cols_n
+    let lines: Vec<str> = []
+    for r in 0..rows {
+        let line = ""
+        for c in 0..cols_n {
+            let i = c * rows + r
+            if i < keys.len() {
+                line.push("  $ACCENT${keys[i]}$RESET $DIM${what[i]}$RESET")
+            }
+        }
+        lines.push(line)
+    }
+    lines
+}

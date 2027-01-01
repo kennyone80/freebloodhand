@@ -1,0 +1,49 @@
+namespace freebloodhand.brand
+
+// freebloodhand terminal logo, final-v2, "le fil libre".
+// The thread is braille, 6 lines by 12 columns. Each braille character is one column.
+// Thread colour #E6E6E1, 256-colour 254. The dot is #F0606A, 256-colour 203.
+// There is no tagline.
+//
+// To replace the logo, change only this file:
+// - mark_row returns one already-coloured line, padded to width() columns.
+// - rows() is the number of lines. The banner asks for rows 0 .. rows()-1.
+// - tagline() stays empty unless a tagline is chosen.
+// No other file should contain the logo glyphs, their colours, or the tagline.
+
+pub fn rows() -> u64 {
+    6
+}
+
+/// Display columns. Braille characters and the dot each count as 1.
+pub fn width() -> u64 {
+    12
+}
+
+priv const INK: str = "\u{1b}[38;5;254m"
+priv const RED: str = "\u{1b}[38;5;203m"
+priv const RESET: str = "\u{1b}[0m"
+
+/// One line of the mark, already coloured. Blank braille keeps every line 12 columns wide.
+pub fn mark_row(i: u64) -> str {
+    if i == 0 {
+        "$INK\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}$RESET$RED\u{25CF}$RESET"
+    } else if i == 1 {
+        "$INK\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2880}\u{2814}\u{2800}$RESET"
+    } else if i == 2 {
+        "$INK\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{28F0}\u{280B}\u{2800}\u{2800}$RESET"
+    } else if i == 3 {
+        "$INK\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{28E0}\u{287C}\u{2845}\u{2800}\u{2800}\u{2800}$RESET"
+    } else if i == 4 {
+        "$INK\u{2800}\u{2800}\u{2800}\u{2800}\u{2880}\u{285E}\u{2818}\u{2824}\u{280B}\u{2800}\u{2800}\u{2800}$RESET"
+    } else if i == 5 {
+        "$INK\u{2812}\u{2812}\u{2812}\u{2812}\u{280B}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}\u{2800}$RESET"
+    } else {
+        "            "
+    }
+}
+
+/// No tagline has been chosen.
+pub fn tagline() -> str {
+    ""
+}

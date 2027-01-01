@@ -1,0 +1,47 @@
+namespace freebloodhand.look
+
+test "banner keeps the logo, an empty tagline, and the model line" {
+    let row1 = banner_row(1, "gpt-6.1-sol", "high", "ChatGPT plan", "~/work")
+    let row2 = banner_row(2, "gpt-6.1-sol", "high", "ChatGPT plan", "~/work")
+    let row4 = banner_row(4, "gpt-6.1-sol", "high", "ChatGPT plan", "~/work")
+    let row5 = banner_row(5, "gpt-6.1-sol", "high", "ChatGPT plan", "~/work")
+    assert row1.starts_with("  ")
+    assert row1.contains("freebloodhand")
+    assert row1.contains("v0.1.0")
+    assert !row2.contains("Give the model a freehand!")
+    assert freebloodhand.brand.tagline() == ""
+    assert row4.contains("gpt-6.1-sol · high · ChatGPT plan")
+    assert row5.contains("~/work")
+    assert short_path("/Users/kenny/Dev", "/Users/kenny") == "~/Dev"
+}
+
+test "rules and dim text use FreeHand's ANSI colors" {
+    let line = rule(4)
+    assert line.contains("\u{1b}[0;38;5;240m")
+    let foot = footer("gpt-6.1-sol", "high", 80)
+    assert foot.contains("\u{1b}[0;38;5;247m")
+    let empty = prompt_line("", 0)
+    assert empty.contains("\u{1b}[0;38;5;247m")
+    assert empty.contains("\u{1b}[0;38;5;141;1m")
+}
+
+test "footer and placeholder match the FreeHand input zone" {
+    let foot = footer("gpt-6.1-sol", "high", 110)
+    assert foot.contains("gpt-6.1-sol · high")
+    assert foot.contains("? for shortcuts")
+    assert !foot.contains("signed in")
+    assert !foot.contains("Ctrl-C")
+    let empty = prompt_line("", 0)
+    assert empty.contains("›")
+    assert empty.contains("Ask anything · / commands · @ files")
+    assert rule(8).contains("─")
+    assert matching("/he").contains("/help")
+}
+
+test "input cursor sits on the placeholder, then after the typed text" {
+    assert prompt_line("", 0).contains("› ")
+    assert input_cursor_col("", 0, 120) == 3
+    assert input_cursor_col("hi", 2, 120) == 5
+    assert input_cursor_col("hi", 1, 120) == 4
+    assert input_cursor_col("é", 2, 120) == 4
+}
