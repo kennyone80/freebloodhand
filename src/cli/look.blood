@@ -81,6 +81,27 @@ pub fn prompt_line(text: str, cursor: u64) -> str {
     }
 }
 
+/// Terminal column of the input cursor, 1-based.
+/// FreeHand's prompt_toolkit prefix is `› `, so the text starts in column 3.
+/// An empty line shows the placeholder, and the cursor sits on its first letter.
+/// `cursor` is a byte offset into `text`; each character before it counts as one column.
+pub fn input_cursor_col(text: str, cursor: u64, cols: u64) -> u64 {
+    let end = if cursor < text.len() { cursor } else { text.len() }
+    let end = text.floor_char_boundary(end)
+    let before = text[0..end].clone()
+    let col: u64 = 3
+    for _ in before.chars() {
+        col += 1
+    }
+    if cols == 0 {
+        col
+    } else if col < cols {
+        col
+    } else {
+        cols
+    }
+}
+
 pub fn command_names() -> Vec<str> {
     [
         "/diff", "/undo", "/copy", "/fork", "/context", "/thinking", "/export",

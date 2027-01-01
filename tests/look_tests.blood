@@ -37,3 +37,11 @@ test "footer and placeholder match the FreeHand input zone" {
     assert rule(8).contains("─")
     assert matching("/he").contains("/help")
 }
+
+test "input cursor sits on the placeholder, then after the typed text" {
+    assert prompt_line("", 0).contains("› ")
+    assert input_cursor_col("", 0, 120) == 3
+    assert input_cursor_col("hi", 2, 120) == 5
+    assert input_cursor_col("hi", 1, 120) == 4
+    assert input_cursor_col("é", 2, 120) == 4
+}

@@ -76,7 +76,6 @@ priv fn redraw_box(rows: u64, cols: u64, status: str, text: str, cursor: u64) ->
     let rule_row = top + 1
     let input_row = top + 2
     let lower_row = top + 3
-    write_tty("\u{1b}7")
     write_tty("\u{1b}[$rule_row;1H\u{1b}[2K${freebloodhand.look.rule(cols)}")
     write_tty("\u{1b}[$input_row;1H\u{1b}[2K${freebloodhand.look.prompt_line(text, cursor)}")
     write_tty("\u{1b}[$lower_row;1H\u{1b}[2K${freebloodhand.look.rule(cols)}")
@@ -93,10 +92,10 @@ priv fn redraw_box(rows: u64, cols: u64, status: str, text: str, cursor: u64) ->
     } else {
         write_tty("\u{1b}[$rows;1H\u{1b}[2K${freebloodhand.look.footer(packed(status.clone(), 0), packed(status, 1), cols)}")
     }
-    let col = if text.is_empty() { 4 } else { cursor + 3 }
-    let col = if col < cols { col } else { cols }
+    // Leave the terminal cursor in the input line, the way prompt_toolkit does.
+    // Restoring the saved cursor here put a block back in the transcript.
+    let col = freebloodhand.look.input_cursor_col(text, cursor, cols)
     write_tty("\u{1b}[$input_row;${col}H")
-    write_tty("\u{1b}8")
 }
 
 priv fn draw_banner(status: str) -> () needs { std.sys.Stdio } {
